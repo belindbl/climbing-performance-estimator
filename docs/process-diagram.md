@@ -6,22 +6,30 @@ flowchart TD
     User --> Notebooks[notebooks/*.ipynb]
 
     Main --> Models[models.py<br/>Rider, Bike, Climb]
-    Main --> FullSummary[metrics.summarise_full_performance]
+    Main --> RouteEstimate[workflow.summarise_gpx_performance]
+    RouteEstimate --> SegmentWork[workflow.summarise_segmented_route_performance]
 
-    FullSummary --> ClimbSummary[metrics.summarise_climb_performance]
-    ClimbSummary --> BasicMetrics[Gradient, VAM,<br/>road speed, vertical speed]
-    ClimbSummary --> Power[estimate_power_components]
-    Power --> Gravity[Gravity power]
-    Power --> Rolling[Rolling power]
-    Power --> Aero[Aero power]
-    Power --> Total[Total power]
-    ClimbSummary --> Wkg[Watts per kg]
+    SegmentWork --> BasicMetrics
+    SegmentWork --> ASLP
 
-    FullSummary --> ASLP[aslp.summarise_aslp]
-    ASLP --> CPFraction[CP remaining fraction<br/>at altitude]
-    ASLP --> AltLoss[Altitude power loss]
-    ASLP --> SeaLevel[Sea-level equivalent power]
-    ASLP --> ASLPWkg[aSLP W/kg]
+    subgraph RegularMetrics["Segment metrics"]
+        direction TB
+        BasicMetrics[Gradient / VAM / Speed]
+        Gravity[Gravity]
+        Rolling[Rolling resistance]
+        Aero[Aerodynamic]
+        Total[Total power]
+        Wkg[Power / kg]
+    end
+
+    subgraph ASLPMetrics["Altitude-adjusted performance"]
+        direction TB
+        ASLP[aslp.summarise_aslp]
+        ASLP --> CPFraction[CP remaining fraction]
+        CPFraction --> AltLoss[Altitude power loss]
+        CPFraction --> SeaLevel[Sea-level equivalent power]
+        SeaLevel --> ASLPWkg[aSLP W/kg]
+    end
 
     BasicMetrics --> Summary[Performance summary dict]
     Gravity --> Summary
@@ -33,6 +41,12 @@ flowchart TD
     AltLoss --> Summary
     SeaLevel --> Summary
     ASLPWkg --> Summary
+
+    SegmentWork --> Gravity
+    SegmentWork --> Rolling
+    SegmentWork --> Aero
+    SegmentWork --> Total
+    SegmentWork --> Wkg
 
     Summary --> Print[print_performance_summary]
 

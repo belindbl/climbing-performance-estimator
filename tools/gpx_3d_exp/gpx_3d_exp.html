@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GPX 3D Viewer (Experimental Three.js)</title>
+  <link rel="stylesheet" href="gpx_3d_exp.css">
+</head>
+<body>
+  <div class="app">
+    <header class="toolbar">
+      <div class="title-block">
+        <h1 id="routeTitle">GPX 3D Viewer (Experimental)</h1>
+        <div class="subtle" id="routeSummary">Drop or upload a .gpx file to inspect in 3D</div>
+      </div>
+
+      <div class="controls">
+        <div class="control-group">
+          <label>Type
+            <select id="renderType">
+              <option value="ribbon" selected>ribbon</option>
+              <option value="curtain">curtain</option>
+              <option value="both">both</option>
+            </select>
+          </label>
+          <label>Color
+            <select id="colorBy">
+              <option value="gradient" selected>gradient</option>
+              <option value="elev">elev</option>
+            </select>
+          </label>
+          <label>Step (m)
+            <input id="gradeStep" type="number" min="10" step="10" value="100">
+          </label>
+        </div>
+
+        <div class="control-group">
+          <label>Basemap
+            <select id="basemap">
+              <option value="osm" selected>osm</option>
+              <option value="topo">topo</option>
+              <option value="sat">sat</option>
+              <option value="none">none</option>
+            </select>
+          </label>
+          <label>Width (m)
+            <input id="roadWidth" type="number" min="0.5" step="0.5" value="8">
+          </label>
+          <label>Z
+            <input id="zScale" type="number" min="0.1" step="0.5" value="1">
+          </label>
+        </div>
+
+        <button id="btnNorth" title="Shortcut: N">North</button>
+        <button id="btnTop" title="Shortcut: T">Top</button>
+        <button id="btnFlip" title="Shortcut: F">Flip</button>
+        <button id="btnExport" title="Shortcut: E">Export GPX</button>
+        <label class="file-button">
+          <span>Upload GPX</span>
+          <input id="gpxFile" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml">
+        </label>
+      </div>
+    </header>
+
+    <div class="viewport-wrap" id="viewportWrap">
+      <div id="canvasHost"></div>
+      <div class="hint-bar">Drag: Turn &amp; Flip 3D &nbsp;•&nbsp; Right-drag: Pan &nbsp;•&nbsp; Scroll: Zoom &nbsp;•&nbsp; Keys: [M] Map [N] North [T] Top [F] Flip [E] Export</div>
+      <div class="status-toast" id="statusToast"></div>
+
+      <div class="legend" id="legend">
+        <div class="legend-title" id="legendTitle">Gradient (%) (100 m)</div>
+        <div class="legend-body">
+          <canvas class="legend-bar" id="legendBar" width="16" height="220"></canvas>
+          <div class="legend-ticks" id="legendTicks"></div>
+        </div>
+      </div>
+
+      <div class="map-attribution" id="mapAttribution" aria-live="polite"></div>
+    </div>
+
+    <footer class="crop-bar">
+      <div class="range-slider">
+        <div class="range-track"></div>
+        <div class="range-fill" id="rangeFill"></div>
+        <input id="cropStart" type="range" min="0" max="1" step="0.01" value="0" aria-label="Crop start (km)">
+        <input id="cropEnd" type="range" min="0" max="1" step="0.01" value="1" aria-label="Crop end (km)">
+      </div>
+      <div class="crop-readout" id="cropReadout">Crop: 0.00–0.00 km</div>
+    </footer>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/TrackballControls.js"></script>
+  <script src="gpx_3d_exp.js"></script>
+</body>
+</html>
