@@ -21,7 +21,7 @@ dependencies = [
 cl-perf = "climbing_performance.cli:main"
 
 [dependency-groups]
-dev = ["pytest"]
+dev = ["pytest", "pyvista"]
 
 [tool.setuptools]
 packages = ["climbing_performance"]

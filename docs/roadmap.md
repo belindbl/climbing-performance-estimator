@@ -27,6 +27,27 @@ This document tracks modeling issues and feature decisions identified in a revie
 ## Cleanup
 
 - [x] **Use weather inputs for air density.** Density is calculated from temperature, surface pressure, and relative humidity. Active estimate paths prefer API samples and require a reference sample when API weather is unavailable.
+- [x] **Add standalone dev 3D GPX visualizer.** Added `pyvista` to the `dev` dependency group and created `tools/view_gpx_3d.py` for browser-free 3D route inspection (`--type {ribbon,curtain,both}`, `--color {gradient,elev}` defaulting to 100 m binned gradient via `--grade-step`, and cached OSM/OpenTopoMap/Esri Satellite basemap tiles via `--basemap` / `[M]`) with a subtle ground compass (`N/E/S/W`), unrestricted trackball turn/flip controls, a single dual-handle bottom range slider for cropping both ends, and cropped GPX export (`[E]`).
+- [x] **Add experimental Three.js browser 3D GPX viewer.** Ported the 3D viewer (`ribbon`/`curtain`/`both`, 100 m binned gradient or elevation coloring, left-aligned legend, single dual-handle crop slider, cropped GPX export, subtle compass, TrackballControls turn/flip, and cached OSM/Topo/Satellite basemap tiles with required license attributions and local-use disclaimers) to a separate browser tool at `tools/gpx_3d_exp/` with launcher `tools/open_gpx_3d_exp.py`.
+
+## Optimization and compression
+
+### Dependencies and install footprint
+- [ ] **Trim core runtime dependencies in `pyproject.toml`.** `climbing_performance/` only imports the standard library, `requests`, and `tzdata`. Moving `numpy`, `pandas`, `rasterio` (GDAL), and `python-dotenv` into optional `notebooks` or `dev` dependency groups will significantly reduce base install size and resolution time.
+
+### Runtime and algorithmic optimization
+- [ ] **Cache cumulative distances on `GPXRoute` and optimize `gpx_compare.py` lookups.** `point_at_distance()` currently rebuilds `[point.distance_m for point in route.points]` and recomputes `route.distance_m` on every call, and `gap_samples()` invokes `elapsed_at_distance()` and full-route GPS matching per grid step (`O(G * N)`). Caching the distance array once per route and using a windowed/monotonic search for GPS alignment will speed up multi-ride comparisons.
+- [ ] **Reuse an HTTP `requests.Session()` in `tools/open_gpx_3d_exp.py` and `climbing_performance/weather.py`.** Avoids repeated TLS handshakes when fetching multiple map tiles or weather requests.
+- [ ] **Add eviction/size limits for the local tile cache.** `%TEMP%/cl_perf_tile_cache` grows without bound across routes and zoom levels; add a max-size or TTL cleanup pass.
+
+### Code deduplication and consolidation
+- [ ] **Extract shared local server and tile-proxy helpers under `tools/`.** `first_available_port()` and `SimpleHTTPRequestHandler` boilerplate are duplicated across `tools/open_segment_gui.py`, `tools/gpx_comp.py`, and `tools/open_gpx_3d_exp.py`, and `TILE_PROVIDERS` / tile-caching logic is duplicated between `tools/view_gpx_3d.py` and `tools/open_gpx_3d_exp.py`.
+- [ ] **Consolidate shared browser GUI styles and 3D viewer code.** `tools/segment_gui/`, `tools/gpx_compare_gui/`, and `tools/gpx_3d_exp/` duplicate dark-theme CSS tokens and Three.js/GPX-parsing utilities (~120 KB of JS combined). Once `gpx_3d_exp` is validated, decide whether to merge it into `segment_gui` or retire the overlapping PyVista/Three.js viewer.
+
+### Data and repository compression
+- [ ] **Support `.gpx.gz` or prune large sample GPX files from `data/`.** Four ~600 KB TDF Stage 6 GPX tracks and `Ollon - Villars.gpx` account for ~2.7 MB of the repo (~3.0 MB total in `data/`). Adding transparent `gzip.open` support in `parse_gpx()` shrinks XML GPX files by ~75–85%, or move non-test ride files into a gitignored folder under `data/gpx/`.
+- [ ] **Compress documentation screenshots in `docs/assets/`.** Seven PNGs total ~427 KB; converting to WebP or running lossless PNG compression (`oxipng`/`pngquant`) can cut asset size by 50–70%.
+- [ ] **Strip embedded outputs from `notebooks/*.ipynb`.** `notebooks/model_validation.ipynb` (~83.5 KB) and other notebooks embed cell outputs; stripping outputs before commit (e.g. `nbstripout`) keeps diffs clean and repo size minimal.
 
 ## Suggested order
 
