@@ -185,34 +185,40 @@ name = "climbing-performance"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "numpy" },
-    { name = "pandas" },
-    { name = "python-dotenv" },
-    { name = "rasterio" },
     { name = "requests" },
     { name = "tzdata" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "numpy" },
     { name = "pytest" },
     { name = "pyvista" },
 ]
-
-[package.metadata]
-requires-dist = [
+notebooks = [
     { name = "numpy" },
     { name = "pandas" },
     { name = "python-dotenv" },
     { name = "rasterio" },
+]
+
+[package.metadata]
+requires-dist = [
     { name = "requests" },
     { name = "tzdata" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "numpy" },
     { name = "pytest" },
     { name = "pyvista" },
+]
+notebooks = [
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "python-dotenv" },
+    { name = "rasterio" },
 ]
 
 [[package]]

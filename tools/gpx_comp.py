@@ -5,15 +5,18 @@ import functools
 import http.server
 import json
 from pathlib import Path
-import socket
 import socketserver
 import sys
 import threading
 import webbrowser
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT))
+TOOLS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent
+for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+from _gui_common import first_available_port  # noqa: E402
 from climbing_performance.gpx_compare import (  # noqa: E402
     compare_segment_payload,
     comparison_load_payload,
@@ -56,20 +59,6 @@ def main() -> None:
         except KeyboardInterrupt:
             print("\nStopping server.")
             server.shutdown()
-
-
-def first_available_port(host: str, preferred_port: int) -> int:
-    for port in range(preferred_port, preferred_port + 100):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            try:
-                sock.bind((host, port))
-            except OSError:
-                continue
-            return port
-
-    raise RuntimeError(
-        f"No available port found from {preferred_port} to {preferred_port + 99}."
-    )
 
 
 class GpxCompareHandler(http.server.SimpleHTTPRequestHandler):

@@ -1,0 +1,138 @@
+"""Shared local HTTP server and cached map-tile helpers for browser & 3D dev tools."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import socket
+import tempfile
+import time
+
+import requests
+
+TILE_SIZE = 256
+TILE_CACHE_DIR = Path(tempfile.gettempdir()) / "cl_perf_tile_cache"
+TILE_CACHE_MAX_BYTES = 100 * 1024 * 1024  # 100 MiB
+TILE_CACHE_TTL_DAYS = 30.0
+USER_AGENT = "cl-perf-dev-visualizer/0.1 (local GPX 3D inspection)"
+
+TILE_PROVIDERS: dict[str, dict[str, str | int]] = {
+    "osm": {
+        "url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        "max_zoom": 17,
+        "attribution": "Map data (c) OpenStreetMap contributors",
+    },
+    "topo": {
+        "url": "https://a.tile.opentopomap.org/{z}/{x}/{y}.png",
+        "max_zoom": 15,
+        "attribution": "Map data (c) OpenStreetMap / OpenTopoMap",
+    },
+    "sat": {
+        "url": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        "max_zoom": 17,
+        "attribution": "Imagery (c) Esri World Imagery",
+    },
+}
+
+_TILE_SESSION: requests.Session | None = None
+
+
+def get_tile_session() -> requests.Session:
+    """Return a shared keep-alive requests.Session for tile fetches."""
+    global _TILE_SESSION
+    if _TILE_SESSION is None:
+        session = requests.Session()
+        session.headers.update({"User-Agent": USER_AGENT})
+        _TILE_SESSION = session
+    return _TILE_SESSION
+
+
+def first_available_port(host: str, preferred_port: int, *, search_range: int = 100) -> int:
+    """Return the first bindable TCP port starting from ``preferred_port``."""
+    for port in range(preferred_port, preferred_port + search_range):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind((host, port))
+            except OSError:
+                continue
+            return port
+    raise RuntimeError(
+        f"No available port found from {preferred_port} to {preferred_port + search_range - 1}."
+    )
+
+
+def prune_tile_cache(
+    cache_dir: Path | None = None,
+    *,
+    max_bytes: int = TILE_CACHE_MAX_BYTES,
+    max_age_days: float = TILE_CACHE_TTL_DAYS,
+) -> int:
+    """Evict expired or oldest cached map tiles to stay within ``max_bytes``.
+
+    Returns the number of deleted tile files.
+    """
+    root = cache_dir or TILE_CACHE_DIR
+    if not root.exists():
+        return 0
+
+    now = time.time()
+    max_age_s = max_age_days * 86400.0
+    entries: list[tuple[float, int, Path]] = []
+    removed = 0
+
+    for path in root.rglob("*.png"):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if max_age_s > 0 and (now - st.st_mtime) > max_age_s:
+            try:
+                path.unlink()
+                removed += 1
+            except OSError:
+                pass
+        else:
+            entries.append((st.st_mtime, st.st_size, path))
+
+    total_bytes = sum(size for _, size, _ in entries)
+    if total_bytes > max_bytes:
+        entries.sort(key=lambda item: item[0])  # oldest first
+        for _, size, path in entries:
+            if total_bytes <= max_bytes:
+                break
+            try:
+                path.unlink()
+                total_bytes -= size
+                removed += 1
+            except OSError:
+                pass
+
+    return removed
+
+
+def fetch_cached_tile(
+    provider: str,
+    z: int,
+    x: int,
+    y: int,
+    *,
+    cache_dir: Path | None = None,
+    session: requests.Session | None = None,
+    timeout_s: float = 15.0,
+) -> bytes:
+    """Fetch a map tile from disk cache or upstream provider."""
+    if provider not in TILE_PROVIDERS:
+        raise ValueError(f"Unknown tile provider: {provider!r}")
+
+    root = cache_dir or TILE_CACHE_DIR
+    cache_file = root / provider / str(z) / str(x) / f"{y}.png"
+    if cache_file.exists():
+        return cache_file.read_bytes()
+
+    url = str(TILE_PROVIDERS[provider]["url"]).format(z=z, x=x, y=y)
+    http = session or get_tile_session()
+    resp = http.get(url, timeout=timeout_s)
+    resp.raise_for_status()
+    tile_bytes = resp.content
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_bytes(tile_bytes)
+    return tile_bytes

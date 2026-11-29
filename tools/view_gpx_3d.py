@@ -36,10 +36,20 @@ import numpy as np
 from PIL import Image
 import requests
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+TOOLS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent
+for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+from _gui_common import (
+    TILE_PROVIDERS as BASEMAP_PROVIDERS,
+    TILE_SIZE,
+    USER_AGENT,
+    fetch_cached_tile,
+    get_tile_session,
+    prune_tile_cache,
+)
 from climbing_performance.gpx import GPXRoute, TrackPoint, parse_gpx
 
 EARTH_RADIUS_M = 6_371_008.8
@@ -53,27 +63,6 @@ RENDER_TYPES = ("ribbon", "curtain", "both")
 DEFAULT_COLOR_BY = "gradient"
 COLOR_MODES = ("gradient", "elev")
 DEFAULT_GRADE_STEP_M = 100.0
-
-TILE_SIZE = 256
-USER_AGENT = "cl-perf-dev-visualizer/0.1 (local GPX 3D inspection)"
-
-BASEMAP_PROVIDERS: dict[str, dict[str, str | int]] = {
-    "osm": {
-        "url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-        "max_zoom": 17,
-        "attribution": "Map data (c) OpenStreetMap contributors",
-    },
-    "topo": {
-        "url": "https://a.tile.opentopomap.org/{z}/{x}/{y}.png",
-        "max_zoom": 15,
-        "attribution": "Map data (c) OpenStreetMap / OpenTopoMap",
-    },
-    "sat": {
-        "url": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-        "max_zoom": 17,
-        "attribution": "Imagery (c) Esri World Imagery",
-    },
-}
 
 
 @dataclass(frozen=True)
@@ -438,22 +427,19 @@ def fetch_basemap_for_route(
     rows = y1 - y0 + 1
     stitched = Image.new("RGB", (cols * TILE_SIZE, rows * TILE_SIZE), (24, 30, 38))
 
-    tile_cache = cache_dir or (Path(tempfile.gettempdir()) / "cl_perf_tile_cache")
-    session = requests.Session()
-    session.headers.update({"User-Agent": USER_AGENT})
+    prune_tile_cache(cache_dir)
+    session = get_tile_session()
 
     for tx in range(x0, x1 + 1):
         for ty in range(y0, y1 + 1):
-            cache_file = tile_cache / provider / str(z) / str(tx) / f"{ty}.png"
-            if cache_file.exists():
-                tile_bytes = cache_file.read_bytes()
-            else:
-                url = url_template.format(z=z, x=tx, y=ty)
-                resp = session.get(url, timeout=15)
-                resp.raise_for_status()
-                tile_bytes = resp.content
-                cache_file.parent.mkdir(parents=True, exist_ok=True)
-                cache_file.write_bytes(tile_bytes)
+            tile_bytes = fetch_cached_tile(
+                provider,
+                z,
+                tx,
+                ty,
+                cache_dir=cache_dir,
+                session=session,
+            )
 
             with Image.open(BytesIO(tile_bytes)) as img:
                 tile_rgb = img.convert("RGB")

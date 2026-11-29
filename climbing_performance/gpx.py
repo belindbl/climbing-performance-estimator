@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import cached_property
+import gzip
 from pathlib import Path
 from typing import Iterable
 import math
@@ -73,7 +75,11 @@ class GPXRoute:
         times = [p.time for p in self.points if p.time is not None]
         return max(times) if times else None
 
-    @property
+    @cached_property
+    def point_distances_m(self) -> tuple[float, ...]:
+        return tuple(p.distance_m for p in self.points)
+
+    @cached_property
     def distance_m(self) -> float:
         return sum(s.distance_m for s in self.segments)
 
@@ -160,7 +166,13 @@ class GPXRoute:
 
 def parse_gpx(path: str | Path) -> GPXRoute:
     path = Path(path)
-    root = ET.parse(path).getroot()
+    with path.open("rb") as raw:
+        magic = raw.read(2)
+    if path.suffix.lower() == ".gz" or magic == b"\x1f\x8b":
+        with gzip.open(path, "rb") as gz_file:
+            root = ET.parse(gz_file).getroot()
+    else:
+        root = ET.parse(path).getroot()
 
     points = _with_cumulative_distances(_extract_track_points(root))
 

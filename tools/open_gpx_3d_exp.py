@@ -12,37 +12,25 @@ import functools
 import http.server
 from pathlib import Path
 import re
-import socket
 import socketserver
-import tempfile
+import sys
 import threading
 import urllib.parse
 import webbrowser
 
-import requests
+TOOLS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent
+for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-TILE_CACHE_DIR = Path(tempfile.gettempdir()) / "cl_perf_tile_cache"
-USER_AGENT = "cl-perf-dev-visualizer/0.1 (local GPX 3D inspection)"
-
-TILE_PROVIDERS: dict[str, str] = {
-    "osm": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-    "topo": "https://a.tile.opentopomap.org/{z}/{x}/{y}.png",
-    "sat": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-}
+from _gui_common import (
+    fetch_cached_tile,
+    first_available_port,
+    prune_tile_cache,
+)
 
 TILE_ROUTE_RE = re.compile(r"^/api/tiles/(osm|topo|sat)/(\d+)/(\d+)/(\d+)\.png$")
-
-
-def first_available_port(host: str, preferred_port: int) -> int:
-    for port in range(preferred_port, preferred_port + 100):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            try:
-                sock.bind((host, port))
-            except OSError:
-                continue
-            return port
-    raise RuntimeError(f"No available port found from {preferred_port} to {preferred_port + 99}.")
 
 
 class Gpx3dExpHandler(http.server.SimpleHTTPRequestHandler):
@@ -75,17 +63,8 @@ class Gpx3dExpHandler(http.server.SimpleHTTPRequestHandler):
         super().do_GET()
 
     def _serve_tile(self, provider: str, z: int, x: int, y: int) -> None:
-        cache_file = TILE_CACHE_DIR / provider / str(z) / str(x) / f"{y}.png"
         try:
-            if cache_file.exists():
-                tile_bytes = cache_file.read_bytes()
-            else:
-                url = TILE_PROVIDERS[provider].format(z=z, x=x, y=y)
-                resp = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=15)
-                resp.raise_for_status()
-                tile_bytes = resp.content
-                cache_file.parent.mkdir(parents=True, exist_ok=True)
-                cache_file.write_bytes(tile_bytes)
+            tile_bytes = fetch_cached_tile(provider, z, x, y)
         except Exception as exc:
             self.send_error(502, f"Tile fetch failed: {exc}")
             return
@@ -108,6 +87,7 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true", help="Do not automatically open a browser tab")
     args = parser.parse_args()
 
+    prune_tile_cache()
     initial_gpx = args.gpx.resolve() if args.gpx is not None else None
     port = first_available_port(args.host, args.port)
     handler = functools.partial(Gpx3dExpHandler, repo_root=REPO_ROOT, initial_gpx=initial_gpx)

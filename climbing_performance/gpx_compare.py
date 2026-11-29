@@ -705,10 +705,11 @@ def gap_samples(
                 track_distance_m = distance_m
                 match_delta_m = 0.0 if sync_mode == SYNC_MODE_LOCATION else None
 
-            elapsed_s = elapsed_at_distance(
-                track.route,
-                track_start_distance_m,
-                track_distance_m,
+            target_time = time_at_distance(track.route, track_distance_m)
+            elapsed_s = (
+                (target_time - track_start).total_seconds()
+                if track_start is not None and target_time is not None
+                else None
             )
             ref_elapsed_s = reference_elapsed[distance_m]
             gap_s = (
@@ -781,7 +782,7 @@ def point_at_distance(route: GPXRoute, distance_m: float) -> InterpolatedPoint:
         raise ValueError("Route has no points.")
 
     target = max(0.0, min(distance_m, route.distance_m))
-    distances = [point.distance_m for point in route.points]
+    distances = route.point_distances_m
     index = bisect.bisect_left(distances, target)
 
     if index <= 0:

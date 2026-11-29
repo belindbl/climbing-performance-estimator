@@ -68,6 +68,9 @@ def _parse_open_meteo_time(value: str, utc_offset_seconds: int) -> datetime:
     return datetime.fromisoformat(value).replace(tzinfo=tz)
 
 
+_WEATHER_SESSION = requests.Session()
+
+
 def fetch_hourly_weather(
     latitude: float,
     longitude: float,
@@ -108,7 +111,7 @@ def fetch_hourly_weather(
     }
 
     try:
-        response = requests.get(api_url, params=params, timeout=timeout_s)
+        response = _WEATHER_SESSION.get(api_url, params=params, timeout=timeout_s)
         response.raise_for_status()
         payload: dict[str, Any] = response.json()
     except requests.RequestException as exc:

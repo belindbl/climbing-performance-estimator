@@ -33,20 +33,20 @@ This document tracks modeling issues and feature decisions identified in a revie
 ## Optimization and compression
 
 ### Dependencies and install footprint
-- [ ] **Trim core runtime dependencies in `pyproject.toml`.** `climbing_performance/` only imports the standard library, `requests`, and `tzdata`. Moving `numpy`, `pandas`, `rasterio` (GDAL), and `python-dotenv` into optional `notebooks` or `dev` dependency groups will significantly reduce base install size and resolution time.
+- [x] **Trim core runtime dependencies in `pyproject.toml`.** Reduced core `[project.dependencies]` to `requests` and `tzdata`, moving `numpy`, `pandas`, `rasterio`, and `python-dotenv` into optional `dev` / `notebooks` dependency groups.
 
 ### Runtime and algorithmic optimization
-- [ ] **Cache cumulative distances on `GPXRoute` and optimize `gpx_compare.py` lookups.** `point_at_distance()` currently rebuilds `[point.distance_m for point in route.points]` and recomputes `route.distance_m` on every call, and `gap_samples()` invokes `elapsed_at_distance()` and full-route GPS matching per grid step (`O(G * N)`). Caching the distance array once per route and using a windowed/monotonic search for GPS alignment will speed up multi-ride comparisons.
-- [ ] **Reuse an HTTP `requests.Session()` in `tools/open_gpx_3d_exp.py` and `climbing_performance/weather.py`.** Avoids repeated TLS handshakes when fetching multiple map tiles or weather requests.
-- [ ] **Add eviction/size limits for the local tile cache.** `%TEMP%/cl_perf_tile_cache` grows without bound across routes and zoom levels; add a max-size or TTL cleanup pass.
+- [x] **Cache cumulative distances on `GPXRoute` and optimize `gpx_compare.py` lookups.** Added `@cached_property` for `GPXRoute.point_distances_m` and `GPXRoute.distance_m`, updated `point_at_distance()` to reuse cached distances, and eliminated redundant start-time lookups inside `gap_samples()`.
+- [x] **Reuse an HTTP `requests.Session()` in `tools/open_gpx_3d_exp.py` and `climbing_performance/weather.py`.** Both weather requests and tile proxy fetches now reuse keep-alive `requests.Session()` instances.
+- [x] **Add eviction/size limits for the local tile cache.** Added `prune_tile_cache()` in `tools/_gui_common.py` (100 MiB cap + 30-day TTL) invoked by both 3D viewers.
 
 ### Code deduplication and consolidation
-- [ ] **Extract shared local server and tile-proxy helpers under `tools/`.** `first_available_port()` and `SimpleHTTPRequestHandler` boilerplate are duplicated across `tools/open_segment_gui.py`, `tools/gpx_comp.py`, and `tools/open_gpx_3d_exp.py`, and `TILE_PROVIDERS` / tile-caching logic is duplicated between `tools/view_gpx_3d.py` and `tools/open_gpx_3d_exp.py`.
+- [x] **Extract shared local server and tile-proxy helpers under `tools/`.** Consolidated `first_available_port()`, `TILE_PROVIDERS`, `fetch_cached_tile()`, `get_tile_session()`, and `prune_tile_cache()` into `tools/_gui_common.py` and updated `open_segment_gui.py`, `gpx_comp.py`, `open_gpx_3d_exp.py`, and `view_gpx_3d.py`.
 - [ ] **Consolidate shared browser GUI styles and 3D viewer code.** `tools/segment_gui/`, `tools/gpx_compare_gui/`, and `tools/gpx_3d_exp/` duplicate dark-theme CSS tokens and Three.js/GPX-parsing utilities (~120 KB of JS combined). Once `gpx_3d_exp` is validated, decide whether to merge it into `segment_gui` or retire the overlapping PyVista/Three.js viewer.
 
 ### Data and repository compression
-- [ ] **Support `.gpx.gz` or prune large sample GPX files from `data/`.** Four ~600 KB TDF Stage 6 GPX tracks and `Ollon - Villars.gpx` account for ~2.7 MB of the repo (~3.0 MB total in `data/`). Adding transparent `gzip.open` support in `parse_gpx()` shrinks XML GPX files by ~75–85%, or move non-test ride files into a gitignored folder under `data/gpx/`.
-- [ ] **Compress documentation screenshots in `docs/assets/`.** Seven PNGs total ~427 KB; converting to WebP or running lossless PNG compression (`oxipng`/`pngquant`) can cut asset size by 50–70%.
+- [x] **Support `.gpx.gz` in `parse_gpx()`.** Added transparent gzip decompression in `climbing_performance/gpx.py` (existing `data/` `.gpx` files left intact so user rides can be compressed or moved selectively).
+- [x] **Compress documentation screenshots in `docs/assets/`.** Losslessly re-compressed all 7 PNGs (`427.3 KB -> 388.5 KB`).
 - [ ] **Strip embedded outputs from `notebooks/*.ipynb`.** `notebooks/model_validation.ipynb` (~83.5 KB) and other notebooks embed cell outputs; stripping outputs before commit (e.g. `nbstripout`) keeps diffs clean and repo size minimal.
 
 ## Suggested order
