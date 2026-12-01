@@ -20,7 +20,7 @@ uv sync
 Estimate the detected climbs in a ride. Set the rider's mass to calculate rider-specific power and watts per kilogram:
 
 ```powershell
-uv run cl-perf estimate data/la_redoute.gpx --rider "Rider name" --rider-mass-kg 66
+uv run cl-perf estimate data/gpx/la_redoute.gpx --rider "Rider name" --rider-mass-kg 66
 ```
 
 Compare a climb to another GPX on the same route. The comparison is matched by GPS location; each ride only needs timestamps across the selected climb, even if the rest of its route is untimed:

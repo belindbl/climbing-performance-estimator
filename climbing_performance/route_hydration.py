@@ -29,7 +29,7 @@ def hydrate_route_payload(
     route_id = payload.get("route_id")
 
     if route_id == "la-redoute" and not payload.get("gpx_text"):
-        gpx_path = repo_root / "data" / "la_redoute.gpx"
+        gpx_path = repo_root / "data" / "gpx" / "la_redoute.gpx"
         route = parse_gpx(gpx_path)
         return hydrated_payload(
             route,
@@ -210,7 +210,7 @@ def clean_route_name(value: str | None) -> str | None:
 
 
 def static_la_redoute_weather(repo_root: Path) -> dict[str, Any]:
-    path = repo_root / "data" / "la_redoute_weather.json"
+    path = repo_root / "data" / "weather" / "la_redoute_weather.json"
     return json.loads(path.read_text(encoding="utf-8"))
 
 

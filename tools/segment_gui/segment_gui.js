@@ -89,9 +89,9 @@ const state = {
 init();
 
 async function init() {
+  wireEvents();
   try {
     loadRoute(await hydrateRoute({ route_id: "la-redoute" }));
-    wireEvents();
     render();
   } catch (error) {
     showError(error.message);
