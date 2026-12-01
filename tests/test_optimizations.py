@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import io
 import os
 from pathlib import Path
 import sys
@@ -12,7 +13,7 @@ TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from _gui_common import prune_tile_cache
+from _gui_common import TILE_ROUTE_RE, prune_tile_cache, try_serve_tile_request
 
 
 SAMPLE_GPX = """<?xml version="1.0" encoding="utf-8"?>
@@ -80,3 +81,52 @@ def test_prune_tile_cache_evicts_expired_and_over_budget(tmp_path: Path) -> None
     assert not expired.exists()
     assert not oldest.exists()
     assert newest.exists()
+
+
+class _FakeHandler:
+    def __init__(self) -> None:
+        self.status: int | None = None
+        self.headers: dict[str, str] = {}
+        self.errors: list[tuple[int, str]] = []
+        self.wfile = io.BytesIO()
+
+    def send_response(self, status: int) -> None:
+        self.status = status
+
+    def send_header(self, key: str, value: str) -> None:
+        self.headers[key] = value
+
+    def end_headers(self) -> None:
+        pass
+
+    def send_error(self, code: int, message: str = "") -> None:
+        self.errors.append((code, message))
+
+
+def test_tile_route_regex_and_try_serve_tile_request(tmp_path: Path) -> None:
+    assert TILE_ROUTE_RE.match("/api/tiles/osm/14/8420/5875.png")
+    assert TILE_ROUTE_RE.match("/api/tiles/topo/12/100/200.png")
+    assert TILE_ROUTE_RE.match("/api/tiles/sat/15/1/2.png")
+    assert not TILE_ROUTE_RE.match("/api/tiles/invalid/14/1/2.png")
+    assert not TILE_ROUTE_RE.match("/api/routes/hydrate")
+
+    tile_path = tmp_path / "osm" / "14" / "8420" / "5875.png"
+    tile_path.parent.mkdir(parents=True)
+    png_stub = b"\x89PNG\r\n\x1a\nstub"
+    tile_path.write_bytes(png_stub)
+
+    handler = _FakeHandler()
+    handled = try_serve_tile_request(
+        handler,  # type: ignore[arg-type]
+        "/api/tiles/osm/14/8420/5875.png?v=1",
+        cache_dir=tmp_path,
+    )
+    assert handled is True
+    assert handler.status == 200
+    assert handler.headers["Content-Type"] == "image/png"
+    assert handler.headers["Content-Length"] == str(len(png_stub))
+    assert handler.wfile.getvalue() == png_stub
+
+    other_handler = _FakeHandler()
+    assert try_serve_tile_request(other_handler, "/api/scenarios/active", cache_dir=tmp_path) is False  # type: ignore[arg-type]
+    assert other_handler.status is None
