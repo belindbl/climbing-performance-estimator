@@ -16,7 +16,7 @@ for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from _gui_common import first_available_port
+from _gui_common import first_available_port, prune_tile_cache, try_serve_tile_request
 from climbing_performance.route_hydration import hydrate_route_payload
 
 
@@ -32,10 +32,11 @@ def main() -> None:
     args = parser.parse_args()
 
     repo_root = REPO_ROOT
+    prune_tile_cache()
     port = first_available_port(args.host, args.port)
     handler = functools.partial(SegmentGuiHandler, repo_root=repo_root)
 
-    with socketserver.TCPServer((args.host, port), handler) as server:
+    with socketserver.ThreadingTCPServer((args.host, port), handler) as server:
         server.allow_reuse_address = True
         url = f"http://{args.host}:{port}/tools/segment_gui/segment_gui.html"
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -59,6 +60,9 @@ class SegmentGuiHandler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*args, directory=str(repo_root), **kwargs)
 
     def do_GET(self) -> None:
+        if try_serve_tile_request(self, self.path):
+            return
+
         if self.path == "/api/scenarios/active":
             if not ACTIVE_SCENARIO_PATH.exists():
                 self._send_json({"error": "No active scenario saved yet."}, status=404)

@@ -1,0 +1,148 @@
+/* Shared dark-theme tokens and 3D viewport overlay styles for browser GPX tools. */
+
+:root {
+  --bg: #0f1419;
+  --panel: #171d24;
+  --panel-2: #202832;
+  --ink: #edf2f7;
+  --muted: #9aa4b2;
+  --line: #303a46;
+  --button: #26313d;
+  --button-hover: #364351;
+  --primary: #4f7cff;
+  --start: #2ea043;
+  --end: #f85149;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* Remove numeric input steppers across GUIs (keep keyboard/Tab editable) */
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* Reusable 3D viewport overlays (legend, map attribution, hint, toast) */
+.gpx3d-legend {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  pointer-events: none;
+  user-select: none;
+  z-index: 4;
+}
+
+.gpx3d-legend.hidden {
+  display: none;
+}
+
+.gpx3d-legend-title {
+  font-size: 11px;
+  color: var(--ink);
+  text-align: left;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+
+.gpx3d-legend-body {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.gpx3d-legend-bar {
+  width: 14px;
+  height: 190px;
+  border-radius: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.gpx3d-legend-ticks {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--ink);
+  text-align: left;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+
+.gpx3d-hint-bar {
+  position: absolute;
+  top: 8px;
+  left: 14px;
+  font-size: 11px;
+  color: var(--muted);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+  user-select: none;
+  z-index: 4;
+}
+
+.gpx3d-status-toast {
+  position: absolute;
+  top: 8px;
+  right: 14px;
+  font-size: 11px;
+  color: var(--ink);
+  background: rgba(23, 29, 36, 0.88);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 9px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  z-index: 5;
+}
+
+.gpx3d-status-toast.visible {
+  opacity: 1;
+}
+
+.gpx3d-map-attribution {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  max-width: min(520px, 100%);
+  padding: 4px 9px;
+  border-radius: 6px 0 0 0;
+  background: rgba(23, 29, 36, 0.92);
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--muted);
+  text-align: right;
+  z-index: 4;
+}
+
+.gpx3d-map-attribution.hidden {
+  display: none;
+}
+
+.gpx3d-map-attribution a {
+  color: #8ab4f8;
+  text-decoration: none;
+}
+
+.gpx3d-map-attribution a:hover {
+  text-decoration: underline;
+}
+
+.gpx3d-map-attribution .disclaimer {
+  display: block;
+  margin-top: 1px;
+  font-size: 9.5px;
+  color: #7d8590;
+}

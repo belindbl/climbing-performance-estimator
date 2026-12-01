@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import http.server
 from pathlib import Path
+import re
 import socket
 import tempfile
 import time
+import urllib.parse
 
 import requests
 
@@ -14,6 +17,7 @@ TILE_CACHE_DIR = Path(tempfile.gettempdir()) / "cl_perf_tile_cache"
 TILE_CACHE_MAX_BYTES = 100 * 1024 * 1024  # 100 MiB
 TILE_CACHE_TTL_DAYS = 30.0
 USER_AGENT = "cl-perf-dev-visualizer/0.1 (local GPX 3D inspection)"
+TILE_ROUTE_RE = re.compile(r"^/api/tiles/(osm|topo|sat)/(\d+)/(\d+)/(\d+)\.png$")
 
 TILE_PROVIDERS: dict[str, dict[str, str | int]] = {
     "osm": {
@@ -136,3 +140,41 @@ def fetch_cached_tile(
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     cache_file.write_bytes(tile_bytes)
     return tile_bytes
+
+
+def try_serve_tile_request(
+    handler: http.server.BaseHTTPRequestHandler,
+    path: str,
+    *,
+    cache_dir: Path | None = None,
+) -> bool:
+    """Serve ``/api/tiles/{provider}/{z}/{x}/{y}.png`` if ``path`` matches.
+
+    Returns ``True`` when the request was handled (including error responses),
+    or ``False`` if ``path`` is not a tile route.
+    """
+    parsed_path = urllib.parse.urlsplit(path).path
+    match = TILE_ROUTE_RE.match(parsed_path)
+    if not match:
+        return False
+
+    provider, z_str, x_str, y_str = match.groups()
+    try:
+        tile_bytes = fetch_cached_tile(
+            provider,
+            int(z_str),
+            int(x_str),
+            int(y_str),
+            cache_dir=cache_dir,
+        )
+    except Exception as exc:
+        handler.send_error(502, f"Tile fetch failed: {exc}")
+        return True
+
+    handler.send_response(200)
+    handler.send_header("Content-Type", "image/png")
+    handler.send_header("Cache-Control", "public, max-age=86400")
+    handler.send_header("Content-Length", str(len(tile_bytes)))
+    handler.end_headers()
+    handler.wfile.write(tile_bytes)
+    return True

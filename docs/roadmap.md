@@ -43,7 +43,7 @@ This document tracks modeling issues and feature decisions identified in a revie
 
 ### Code deduplication and consolidation
 - [x] **Extract shared local server and tile-proxy helpers under `tools/`.** Consolidated `first_available_port()`, `TILE_PROVIDERS`, `fetch_cached_tile()`, `get_tile_session()`, and `prune_tile_cache()` into `tools/_gui_common.py` and updated `open_segment_gui.py`, `gpx_comp.py`, `open_gpx_3d_exp.py`, and `view_gpx_3d.py`.
-- [ ] **Consolidate shared browser GUI styles and 3D viewer code.** `tools/segment_gui/`, `tools/gpx_compare_gui/`, and `tools/gpx_3d_exp/` duplicate dark-theme CSS tokens and Three.js/GPX-parsing utilities (~120 KB of JS combined). Once `gpx_3d_exp` is validated, decide whether to merge it into `segment_gui` or retire the overlapping PyVista/Three.js viewer.
+- [ ] **Consolidate shared browser GUI styles and 3D viewer code.** Extracted shared dark-theme tokens/overlays into `tools/shared/theme.css`, shared tile-proxy helper (`try_serve_tile_request()`) into `tools/_gui_common.py`, and the reusable Three.js 3D engine (`Route3DViewport` with Google Earth/Maps-style `THREE.MapControls`, ribbon/curtain, binned gradient/elevation/segment coloring, compass, legend, and cached OSM/Topo/Satellite basemap) into `tools/shared/gpx_3d_viewer.js`. Integrated into `tools/segment_gui/` (`open_segment_gui.py` now uses `ThreadingTCPServer` + tile proxy). Remaining: migrate `tools/gpx_compare_gui/` and refactor or retire `tools/gpx_3d_exp/` / `tools/view_gpx_3d.py`.
 
 ### Data and repository compression
 - [x] **Support `.gpx.gz` in `parse_gpx()`.** Added transparent gzip decompression in `climbing_performance/gpx.py` (existing `data/` `.gpx` files left intact so user rides can be compressed or moved selectively).

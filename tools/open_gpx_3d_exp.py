@@ -11,7 +11,6 @@ import argparse
 import functools
 import http.server
 from pathlib import Path
-import re
 import socketserver
 import sys
 import threading
@@ -25,12 +24,10 @@ for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
         sys.path.insert(0, _p)
 
 from _gui_common import (
-    fetch_cached_tile,
     first_available_port,
     prune_tile_cache,
+    try_serve_tile_request,
 )
-
-TILE_ROUTE_RE = re.compile(r"^/api/tiles/(osm|topo|sat)/(\d+)/(\d+)/(\d+)\.png$")
 
 
 class Gpx3dExpHandler(http.server.SimpleHTTPRequestHandler):
@@ -59,27 +56,10 @@ class Gpx3dExpHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(data)
             return
 
-        match = TILE_ROUTE_RE.match(parsed.path)
-        if match:
-            provider, z_str, x_str, y_str = match.groups()
-            self._serve_tile(provider, int(z_str), int(x_str), int(y_str))
+        if try_serve_tile_request(self, self.path):
             return
 
         super().do_GET()
-
-    def _serve_tile(self, provider: str, z: int, x: int, y: int) -> None:
-        try:
-            tile_bytes = fetch_cached_tile(provider, z, x, y)
-        except Exception as exc:
-            self.send_error(502, f"Tile fetch failed: {exc}")
-            return
-
-        self.send_response(200)
-        self.send_header("Content-Type", "image/png")
-        self.send_header("Cache-Control", "public, max-age=86400")
-        self.send_header("Content-Length", str(len(tile_bytes)))
-        self.end_headers()
-        self.wfile.write(tile_bytes)
 
 
 def main() -> None:

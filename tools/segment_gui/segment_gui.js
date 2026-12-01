@@ -24,26 +24,35 @@ const state = {
   placingBreakpoint: false,
   viewMode: "profile",
   route3d: {
-    renderer: null,
-    scene: null,
-    camera: null,
-    controls: null,
-    routeGroup: null,
-    handleGroup: null,
-    points3d: [],
-    bounds: null,
+    viewport: null,
     pointerDown: null,
-    animationFrame: null
+    toastTimer: null
   }
 };
 
-  const els = {
-    profileView: document.getElementById("profileView"),
-    route3dView: document.getElementById("route3dView"),
-    route3dStatus: document.getElementById("route3dStatus"),
-    profileViewButton: document.getElementById("profileViewButton"),
-    route3dViewButton: document.getElementById("route3dViewButton"),
-    reset3dView: document.getElementById("reset3dView"),
+const els = {
+  profileView: document.getElementById("profileView"),
+  route3dView: document.getElementById("route3dView"),
+  route3dCanvasHost: document.getElementById("route3dCanvasHost"),
+  route3dControls: document.getElementById("route3dControls"),
+  route3dStatus: document.getElementById("route3dStatus"),
+  route3dToast: document.getElementById("route3dToast"),
+  route3dLegend: document.getElementById("route3dLegend"),
+  route3dLegendTitle: document.getElementById("route3dLegendTitle"),
+  route3dLegendBar: document.getElementById("route3dLegendBar"),
+  route3dLegendTicks: document.getElementById("route3dLegendTicks"),
+  route3dAttribution: document.getElementById("route3dAttribution"),
+  renderType3d: document.getElementById("renderType3d"),
+  colorBy3d: document.getElementById("colorBy3d"),
+  gradeStep3d: document.getElementById("gradeStep3d"),
+  basemap3d: document.getElementById("basemap3d"),
+  roadWidth3d: document.getElementById("roadWidth3d"),
+  zScale3d: document.getElementById("zScale3d"),
+  btnNorth3d: document.getElementById("btnNorth3d"),
+  btnTop3d: document.getElementById("btnTop3d"),
+  profileViewButton: document.getElementById("profileViewButton"),
+  route3dViewButton: document.getElementById("route3dViewButton"),
+  reset3dView: document.getElementById("reset3dView"),
     cursorReadout: document.getElementById("cursorReadout"),
     svg: document.getElementById("profile"),
     routeTitle: document.getElementById("routeTitle"),
@@ -136,6 +145,30 @@ function wireEvents() {
   els.profileViewButton.addEventListener("click", () => setViewMode("profile"));
   els.route3dViewButton.addEventListener("click", () => setViewMode("route3d"));
   els.reset3dView.addEventListener("click", reset3dCamera);
+  els.btnNorth3d.addEventListener("click", () => {
+    if (state.route3d.viewport) state.route3d.viewport.setNorthUpOblique();
+  });
+  els.btnTop3d.addEventListener("click", () => {
+    if (state.route3d.viewport) state.route3d.viewport.setTopDownNorth();
+  });
+
+  [
+    els.renderType3d,
+    els.colorBy3d,
+    els.gradeStep3d,
+    els.basemap3d,
+    els.roadWidth3d,
+    els.zScale3d
+  ].forEach(control => control.addEventListener("change", sync3dOptionsFromControls));
+
+  window.addEventListener("keydown", event => {
+    if (state.viewMode !== "route3d" || !state.route3d.viewport) return;
+    if (event.target && ["INPUT", "SELECT", "TEXTAREA"].includes(event.target.tagName)) return;
+    const key = event.key.toLowerCase();
+    if (key === "n" || key === "r") state.route3d.viewport.setNorthUpOblique();
+    else if (key === "t") state.route3d.viewport.setTopDownNorth();
+    else if (key === "m") state.route3d.viewport.toggleBasemap();
+  });
 
   els.svg.addEventListener("pointerdown", event => {
     if (!state.route || event.target.classList.contains("handle-hit")) return;
@@ -144,12 +177,16 @@ function wireEvents() {
     event.preventDefault();
   });
 
-  els.route3dView.addEventListener("pointerdown", event => {
+  els.route3dCanvasHost.addEventListener("pointerdown", event => {
+    if (event.button !== 0) {
+      state.route3d.pointerDown = null;
+      return;
+    }
     state.route3d.pointerDown = { x: event.clientX, y: event.clientY };
   });
 
-  els.route3dView.addEventListener("pointerup", event => {
-    if (!state.route || state.viewMode !== "route3d") return;
+  els.route3dCanvasHost.addEventListener("pointerup", event => {
+    if (!state.route || state.viewMode !== "route3d" || event.button !== 0) return;
     const start = state.route3d.pointerDown;
     state.route3d.pointerDown = null;
     if (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
@@ -159,7 +196,7 @@ function wireEvents() {
     }
   });
 
-  els.route3dView.addEventListener("pointermove", event => {
+  els.route3dCanvasHost.addEventListener("pointermove", event => {
     if (!state.route || state.viewMode !== "route3d") return;
     const distance = nearestRouteDistanceFrom3D(event);
     updateCursorReadout(distance);
@@ -1176,6 +1213,7 @@ function updateInteractionState() {
   els.route3dViewButton.classList.toggle("active", state.viewMode === "route3d");
   els.profileView.classList.toggle("active", state.viewMode === "profile");
   els.route3dView.classList.toggle("active", state.viewMode === "route3d");
+  els.route3dControls.classList.toggle("active", state.viewMode === "route3d");
   if (state.placingBreakpoint) {
     els.cursorReadout.textContent = "Click the route to place a breakpoint.";
   }
@@ -1198,224 +1236,114 @@ function setViewMode(viewMode) {
   }
 }
 
-function init3dRoute() {
-  if (!state.route || state.route3d.renderer) return;
-  if (!window.THREE || !THREE.OrbitControls) {
-    els.route3dStatus.textContent = "3D unavailable. Three.js CDN could not be loaded; 2D profile still works.";
-    return;
-  }
-
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  els.route3dView.appendChild(renderer.domElement);
-
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x121820);
-  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100000);
-  const controls = new THREE.OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true;
-  controls.dampingFactor = 0.08;
-
-  const ambient = new THREE.AmbientLight(0xffffff, 0.78);
-  scene.add(ambient);
-  const light = new THREE.DirectionalLight(0xffffff, 0.72);
-  light.position.set(200, 400, 300);
-  scene.add(light);
-
-  state.route3d.renderer = renderer;
-  state.route3d.scene = scene;
-  state.route3d.camera = camera;
-  state.route3d.controls = controls;
-  state.route3d.routeGroup = new THREE.Group();
-  state.route3d.handleGroup = new THREE.Group();
-  scene.add(state.route3d.routeGroup);
-  scene.add(state.route3d.handleGroup);
-  build3dPoints();
-  reset3dCamera();
-  animate3dRoute();
-  els.route3dStatus.textContent = "";
-  window.addEventListener("resize", resize3dRenderer);
+function show3dToast(message) {
+  if (!els.route3dToast) return;
+  els.route3dToast.textContent = message;
+  els.route3dToast.classList.add("visible");
+  window.clearTimeout(state.route3d.toastTimer);
+  state.route3d.toastTimer = window.setTimeout(() => {
+    els.route3dToast.classList.remove("visible");
+  }, 2800);
 }
 
-function dispose3dRoute() {
-  const route3d = state.route3d;
-  if (route3d.animationFrame) {
-    cancelAnimationFrame(route3d.animationFrame);
-  }
-  if (route3d.renderer) {
-    route3d.renderer.dispose();
-    route3d.renderer.domElement.remove();
-  }
-  state.route3d = {
-    renderer: null,
-    scene: null,
-    camera: null,
-    controls: null,
-    routeGroup: null,
-    handleGroup: null,
-    points3d: [],
-    bounds: null,
-    pointerDown: null,
-    animationFrame: null
-  };
-  els.route3dStatus.textContent = "3D route loading";
+function segmentColorAtDistance(distanceM) {
+  const segType = nearestSegmentType(distanceM);
+  const info = protectionTypes[segType] || protectionTypes.solo;
+  return Gpx3DViewer.hexToRgb01(info.color);
 }
 
-function build3dPoints() {
-  const route = state.route;
-  if (!route || !route.points.length) return;
-  const lat0 = route.points.reduce((sum, point) => sum + point.lat, 0) / route.points.length;
-  const lon0 = route.points.reduce((sum, point) => sum + point.lon, 0) / route.points.length;
-  const metersPerLat = 111320;
-  const metersPerLon = 111320 * Math.cos(radians(lat0));
-  const minEle = Number.isFinite(route.minElevationM) ? route.minElevationM : 0;
-  const verticalScale = Math.max(1.5, Math.min(5, route.distanceM / Math.max(1, (route.maxElevationM - route.minElevationM) * 6)));
-
-  state.route3d.points3d = route.points.map(point => ({
-    distance: point.distance,
-    x: (point.lon - lon0) * metersPerLon,
-    y: ((point.ele ?? route.avgAltitudeM) - minEle) * verticalScale,
-    z: -(point.lat - lat0) * metersPerLat
-  }));
-
-  const box = new THREE.Box3();
-  for (const point of state.route3d.points3d) {
-    box.expandByPoint(new THREE.Vector3(point.x, point.y, point.z));
-  }
-  state.route3d.bounds = box;
-}
-
-function render3dRoute() {
-  if (!state.route || !state.route3d.renderer) return;
-  clear3dGroup(state.route3d.routeGroup);
-  clear3dGroup(state.route3d.handleGroup);
-  render3dSegments();
-  render3dBreakpoints();
-  resize3dRenderer();
-}
-
-function render3dSegments() {
-  for (const segment of state.segments) {
-    const points = state.route3d.points3d
-      .filter(point => point.distance >= segment.start && point.distance <= segment.end)
-      .map(point => new THREE.Vector3(point.x, point.y, point.z));
-    const startPoint = route3dPointAtDistance(segment.start);
-    const endPoint = route3dPointAtDistance(segment.end);
-    if (startPoint) points.unshift(startPoint);
-    if (endPoint) points.push(endPoint);
-    if (points.length < 2) continue;
-
-    const geometry = new THREE.BufferGeometry().setFromPoints(points);
-    const material = new THREE.LineBasicMaterial({
-      color: new THREE.Color(protectionTypes[segment.type].color),
-      linewidth: 3
-    });
-    state.route3d.routeGroup.add(new THREE.Line(geometry, material));
-  }
-}
-
-function render3dBreakpoints() {
-  const markerGeometry = new THREE.SphereGeometry(8, 18, 18);
+function build3dBreakpointOverlay(overlayGroup, viewport) {
+  const radius = Math.max(viewport.getSceneSpan() * 0.011, 6);
+  const markerGeometry = new THREE.SphereGeometry(radius, 18, 18);
   for (let i = 1; i < state.segments.length; i += 1) {
-    const point = route3dPointAtDistance(state.segments[i].start);
+    const point = viewport.pointAtDistance(state.segments[i].start);
     if (!point) continue;
+    const isSelected = i === state.selectedBreakpointIndex;
     const material = new THREE.MeshStandardMaterial({
-      color: i === state.selectedBreakpointIndex ? 0x5f96ff : 0xf2f7ff,
-      emissive: i === state.selectedBreakpointIndex ? 0x1b315e : 0x000000
+      color: isSelected ? 0x5f96ff : 0xf2f7ff,
+      emissive: isSelected ? 0x1b315e : 0x000000
     });
     const sphere = new THREE.Mesh(markerGeometry, material);
     sphere.position.copy(point);
     sphere.userData.breakpointIndex = i;
-    state.route3d.handleGroup.add(sphere);
+    overlayGroup.add(sphere);
   }
 }
 
-function route3dPointAtDistance(distance) {
-  const points = state.route3d.points3d;
-  if (!points.length) return null;
-  const clamped = clamp(distance, 0, state.route.distanceM);
-  for (let i = 1; i < points.length; i += 1) {
-    if (points[i].distance >= clamped) {
-      const previous = points[i - 1];
-      const current = points[i];
-      const span = current.distance - previous.distance;
-      const fraction = span > 0 ? (clamped - previous.distance) / span : 0;
-      return new THREE.Vector3(
-        linearInterpolate(fraction, 0, previous.x, 1, current.x),
-        linearInterpolate(fraction, 0, previous.y, 1, current.y),
-        linearInterpolate(fraction, 0, previous.z, 1, current.z)
-      );
-    }
+function read3dOptions() {
+  const rawColor = els.colorBy3d ? els.colorBy3d.value : "segment";
+  return {
+    renderType: els.renderType3d ? els.renderType3d.value : "ribbon",
+    colorMode: rawColor === "segment" ? "custom" : rawColor,
+    gradeStepM: Math.max(10, Number(els.gradeStep3d && els.gradeStep3d.value) || 100),
+    basemap: els.basemap3d ? els.basemap3d.value : "osm",
+    roadWidthM: Math.max(0.5, Number(els.roadWidth3d && els.roadWidth3d.value) || 8),
+    zScale: Math.max(0.1, Number(els.zScale3d && els.zScale3d.value) || 1),
+    colorResolver: segmentColorAtDistance,
+    overlayBuilder: build3dBreakpointOverlay
+  };
+}
+
+function sync3dOptionsFromControls() {
+  if (!state.route3d.viewport) return;
+  state.route3d.viewport.setOptions(read3dOptions());
+}
+
+function init3dRoute() {
+  if (!state.route || state.route3d.viewport) return;
+  if (!window.THREE || (!THREE.MapControls && !THREE.OrbitControls) || !window.Gpx3DViewer) {
+    els.route3dStatus.textContent = "3D unavailable. Three.js CDN could not be loaded; 2D profile still works.";
+    return;
   }
-  const last = points[points.length - 1];
-  return new THREE.Vector3(last.x, last.y, last.z);
+
+  state.route3d.viewport = new Gpx3DViewer.Route3DViewport({
+    container: els.route3dCanvasHost,
+    legendEl: els.route3dLegend,
+    legendTitleEl: els.route3dLegendTitle,
+    legendBarEl: els.route3dLegendBar,
+    legendTicksEl: els.route3dLegendTicks,
+    attributionEl: els.route3dAttribution,
+    onStatus: show3dToast,
+    options: read3dOptions()
+  });
+
+  state.route3d.viewport.setRoute(state.route.points, { resetCamera: true });
+  els.route3dStatus.textContent = "";
+}
+
+function dispose3dRoute() {
+  if (state.route3d.viewport) {
+    state.route3d.viewport.dispose();
+  }
+  window.clearTimeout(state.route3d.toastTimer);
+  state.route3d = {
+    viewport: null,
+    pointerDown: null,
+    toastTimer: null
+  };
+  els.route3dStatus.textContent = "3D route loading";
+}
+
+function render3dRoute() {
+  if (!state.route || !state.route3d.viewport) return;
+  state.route3d.viewport.refreshRoute();
+  resize3dRenderer();
 }
 
 function nearestRouteDistanceFrom3D(event) {
-  if (!state.route3d.renderer || !state.route3d.points3d.length) return null;
-  const rect = state.route3d.renderer.domElement.getBoundingClientRect();
-  const mouseX = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-  const mouseY = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-  let best = null;
-  let bestDistance = Infinity;
-  const projected = new THREE.Vector3();
-
-  for (const point of state.route3d.points3d) {
-    projected.set(point.x, point.y, point.z).project(state.route3d.camera);
-    const dx = projected.x - mouseX;
-    const dy = projected.y - mouseY;
-    const distance = dx * dx + dy * dy;
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      best = point.distance;
-    }
-  }
-
-  return best;
+  if (!state.route3d.viewport) return null;
+  return state.route3d.viewport.nearestDistanceFromPointerEvent(event);
 }
 
 function reset3dCamera() {
-  if (!state.route3d.camera || !state.route3d.bounds) return;
-  const box = state.route3d.bounds;
-  const center = box.getCenter(new THREE.Vector3());
-  const size = box.getSize(new THREE.Vector3());
-  const radius = Math.max(size.x, size.y, size.z, 100);
-  state.route3d.camera.position.set(center.x + radius * 0.9, center.y + radius * 0.65, center.z + radius * 0.9);
-  state.route3d.camera.near = Math.max(0.1, radius / 1000);
-  state.route3d.camera.far = radius * 20;
-  state.route3d.camera.lookAt(center);
-  state.route3d.camera.updateProjectionMatrix();
-  if (state.route3d.controls) {
-    state.route3d.controls.target.copy(center);
-    state.route3d.controls.update();
+  if (state.route3d.viewport) {
+    state.route3d.viewport.setNorthUpOblique();
   }
 }
 
 function resize3dRenderer() {
-  if (!state.route3d.renderer || !state.route3d.camera) return;
-  const rect = els.route3dView.getBoundingClientRect();
-  const width = Math.max(1, Math.floor(rect.width));
-  const height = 440;
-  state.route3d.renderer.setSize(width, height, false);
-  state.route3d.camera.aspect = width / height;
-  state.route3d.camera.updateProjectionMatrix();
-}
-
-function animate3dRoute() {
-  if (!state.route3d.renderer) return;
-  state.route3d.animationFrame = requestAnimationFrame(animate3dRoute);
-  if (state.route3d.controls) {
-    state.route3d.controls.update();
-  }
-  state.route3d.renderer.render(state.route3d.scene, state.route3d.camera);
-}
-
-function clear3dGroup(group) {
-  while (group.children.length) {
-    const child = group.children[0];
-    group.remove(child);
-    if (child.geometry) child.geometry.dispose();
-    if (child.material) child.material.dispose();
+  if (state.route3d.viewport) {
+    state.route3d.viewport.resize();
   }
 }
 

@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Climbing Segment Model</title>
+  <link rel="stylesheet" href="/tools/shared/theme.css">
   <link rel="stylesheet" href="segment_gui.css">
 </head>
 <body>
@@ -29,12 +30,62 @@
         <button id="route3dViewButton">3D Route</button>
         <span class="cursor-readout" id="cursorReadout">Click Add Breakpoint, then click the route.</span>
       </div>
+      <div class="route3d-controls" id="route3dControls">
+        <div class="route3d-control-group">
+          <label>Type
+            <select id="renderType3d">
+              <option value="ribbon" selected>ribbon</option>
+              <option value="curtain">curtain</option>
+              <option value="both">both</option>
+            </select>
+          </label>
+          <label>Color
+            <select id="colorBy3d">
+              <option value="segment" selected>segment</option>
+              <option value="gradient">gradient</option>
+              <option value="elev">elev</option>
+            </select>
+          </label>
+          <label>Step (m)
+            <input id="gradeStep3d" type="number" min="10" step="10" value="100">
+          </label>
+        </div>
+        <div class="route3d-control-group">
+          <label>Basemap
+            <select id="basemap3d">
+              <option value="osm" selected>osm</option>
+              <option value="topo">topo</option>
+              <option value="sat">sat</option>
+              <option value="none">none</option>
+            </select>
+          </label>
+          <label>Width (m)
+            <input id="roadWidth3d" type="number" min="0.5" step="0.5" value="8">
+          </label>
+          <label>Z
+            <input id="zScale3d" type="number" min="0.1" step="0.5" value="1">
+          </label>
+        </div>
+        <button id="btnNorth3d" title="Shortcut: N">North</button>
+        <button id="btnTop3d" title="Shortcut: T">Top</button>
+      </div>
       <div class="chart-wrap">
         <div id="profileView" class="profile-view active">
           <svg id="profile" viewBox="0 0 980 440" role="img" aria-label="Elevation profile with editable segment breakpoints"></svg>
         </div>
         <div id="route3dView" class="route3d-wrap" aria-label="3D route with editable segment breakpoints">
+          <div id="route3dCanvasHost" class="route3d-canvas-host"></div>
+          <div class="gpx3d-hint-bar">Left-drag: Pan &nbsp;&bull;&nbsp; Right-drag / Ctrl+drag: Tilt &amp; Orbit &nbsp;&bull;&nbsp; Scroll: Zoom &nbsp;&bull;&nbsp; Keys: [M] Map [N] North [T] Top</div>
           <div class="route3d-status" id="route3dStatus">3D route loading</div>
+          <div class="gpx3d-status-toast" id="route3dToast"></div>
+          <div class="gpx3d-legend hidden" id="route3dLegend">
+            <div class="gpx3d-legend-title" id="route3dLegendTitle">Gradient (%) (100 m)</div>
+            <div class="gpx3d-legend-body">
+              <canvas class="gpx3d-legend-bar" id="route3dLegendBar" width="14" height="190"></canvas>
+              <div class="gpx3d-legend-ticks" id="route3dLegendTicks"></div>
+            </div>
+          </div>
+          <div class="gpx3d-map-attribution hidden" id="route3dAttribution" aria-live="polite"></div>
         </div>
       </div>
       <div class="stats">
@@ -95,6 +146,7 @@
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <script src="/tools/shared/gpx_3d_viewer.js"></script>
   <script src="segment_gui.js"></script>
 </body>
 </html>
