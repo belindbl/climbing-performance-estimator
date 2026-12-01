@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import functools
-import http.server
 import json
 from pathlib import Path
 import socketserver
@@ -16,7 +15,12 @@ for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from _gui_common import first_available_port, prune_tile_cache, try_serve_tile_request
+from _gui_common import (
+    NoStoreGuiHandler,
+    first_available_port,
+    prune_tile_cache,
+    try_serve_tile_request,
+)
 from climbing_performance.route_hydration import hydrate_route_payload
 
 
@@ -54,7 +58,7 @@ def main() -> None:
             server.shutdown()
 
 
-class SegmentGuiHandler(http.server.SimpleHTTPRequestHandler):
+class SegmentGuiHandler(NoStoreGuiHandler):
     def __init__(self, *args, repo_root: Path, **kwargs) -> None:
         self.repo_root = repo_root
         super().__init__(*args, directory=str(repo_root), **kwargs)
@@ -82,9 +86,7 @@ class SegmentGuiHandler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self) -> None:
         if self.path == "/api/routes/hydrate":
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                raw_body = self.rfile.read(length).decode("utf-8")
-                request_payload = json.loads(raw_body or "{}")
+                request_payload = self._read_json_body()
                 response_payload = hydrate_route_payload(request_payload, self.repo_root)
             except (json.JSONDecodeError, TypeError, ValueError) as exc:
                 self._send_json({"error": str(exc)}, status=400)
@@ -98,9 +100,7 @@ class SegmentGuiHandler(http.server.SimpleHTTPRequestHandler):
 
         if self.path == "/api/scenarios/active":
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                raw_body = self.rfile.read(length).decode("utf-8")
-                request_payload = json.loads(raw_body or "{}")
+                request_payload = self._read_json_body()
                 ACTIVE_SCENARIO_PATH.parent.mkdir(parents=True, exist_ok=True)
                 ACTIVE_SCENARIO_PATH.write_text(
                     json.dumps(request_payload, indent=2, sort_keys=True),
@@ -113,9 +113,12 @@ class SegmentGuiHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json({"status": "saved", "path": str(ACTIVE_SCENARIO_PATH)})
             return
 
-        if self.path != "/api/routes/hydrate":
-            self.send_error(404, "Not Found")
-            return
+        self.send_error(404, "Not Found")
+
+    def _read_json_body(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        raw_body = self.rfile.read(length).decode("utf-8")
+        return json.loads(raw_body or "{}")
 
     def _send_json(self, payload: dict, *, status: int = 200) -> None:
         body = json.dumps(payload).encode("utf-8")

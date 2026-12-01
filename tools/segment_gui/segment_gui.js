@@ -20,6 +20,7 @@ const state = {
     { start: 0, end: 0, type: "solo" }
   ],
   draggingHandle: null,
+  draggingSource: null,
   selectedBreakpointIndex: null,
   placingBreakpoint: false,
   viewMode: "profile",
@@ -46,6 +47,7 @@ const els = {
   colorBy3d: document.getElementById("colorBy3d"),
   gradeStep3d: document.getElementById("gradeStep3d"),
   basemap3d: document.getElementById("basemap3d"),
+  terrain3d: document.getElementById("terrain3d"),
   roadWidth3d: document.getElementById("roadWidth3d"),
   zScale3d: document.getElementById("zScale3d"),
   btnNorth3d: document.getElementById("btnNorth3d"),
@@ -53,14 +55,14 @@ const els = {
   profileViewButton: document.getElementById("profileViewButton"),
   route3dViewButton: document.getElementById("route3dViewButton"),
   reset3dView: document.getElementById("reset3dView"),
-    cursorReadout: document.getElementById("cursorReadout"),
-    svg: document.getElementById("profile"),
-    routeTitle: document.getElementById("routeTitle"),
-    routeSummary: document.getElementById("routeSummary"),
-    errorBox: document.getElementById("errorBox"),
-    segmentList: document.getElementById("segmentList"),
-    addBreakpoint: document.getElementById("addBreakpoint"),
-    gpxFile: document.getElementById("gpxFile"),
+  cursorReadout: document.getElementById("cursorReadout"),
+  svg: document.getElementById("profile"),
+  routeTitle: document.getElementById("routeTitle"),
+  routeSummary: document.getElementById("routeSummary"),
+  errorBox: document.getElementById("errorBox"),
+  segmentList: document.getElementById("segmentList"),
+  addBreakpoint: document.getElementById("addBreakpoint"),
+  gpxFile: document.getElementById("gpxFile"),
   riderMass: document.getElementById("riderMass"),
   bikeMass: document.getElementById("bikeMass"),
   cda: document.getElementById("cda"),
@@ -157,6 +159,7 @@ function wireEvents() {
     els.colorBy3d,
     els.gradeStep3d,
     els.basemap3d,
+    els.terrain3d,
     els.roadWidth3d,
     els.zScale3d
   ].forEach(control => control.addEventListener("change", sync3dOptionsFromControls));
@@ -182,11 +185,27 @@ function wireEvents() {
       state.route3d.pointerDown = null;
       return;
     }
+    if (state.route && state.viewMode === "route3d") {
+      const hitIndex = pick3dBreakpointIndex(event);
+      if (hitIndex !== null) {
+        state.selectedBreakpointIndex = hitIndex;
+        state.draggingHandle = hitIndex;
+        state.draggingSource = "3d";
+        state.route3d.pointerDown = null;
+        if (state.route3d.viewport) {
+          state.route3d.viewport.domElement.style.cursor = "grabbing";
+        }
+        render();
+        event.preventDefault();
+        return;
+      }
+    }
     state.route3d.pointerDown = { x: event.clientX, y: event.clientY };
   });
 
   els.route3dCanvasHost.addEventListener("pointerup", event => {
     if (!state.route || state.viewMode !== "route3d" || event.button !== 0) return;
+    if (state.draggingSource === "3d") return;
     const start = state.route3d.pointerDown;
     state.route3d.pointerDown = null;
     if (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
@@ -200,17 +219,33 @@ function wireEvents() {
     if (!state.route || state.viewMode !== "route3d") return;
     const distance = nearestRouteDistanceFrom3D(event);
     updateCursorReadout(distance);
+    if (state.draggingHandle === null && state.route3d.viewport) {
+      const hoveringOrb = pick3dBreakpointIndex(event) !== null;
+      const domEl = state.route3d.viewport.domElement;
+      if (domEl.style.cursor !== "grabbing" && domEl.style.cursor !== "move") {
+        domEl.style.cursor = hoveringOrb ? "grab" : "";
+      }
+    }
   });
 
   window.addEventListener("pointermove", event => {
     if (state.draggingHandle === null || !state.route) return;
-    const distance = nearestRouteDistanceFrom2D(event.clientX);
+    const distance =
+      state.draggingSource === "3d"
+        ? nearestRouteDistanceFrom3D(event)
+        : nearestRouteDistanceFrom2D(event.clientX);
+    if (distance === null) return;
     moveBreakpoint(state.draggingHandle, distance);
+    updateCursorReadout(distance);
     render();
   });
 
   window.addEventListener("pointerup", () => {
+    if (state.draggingSource === "3d" && state.route3d.viewport) {
+      state.route3d.viewport.domElement.style.cursor = "";
+    }
     state.draggingHandle = null;
+    state.draggingSource = null;
   });
 }
 
@@ -456,6 +491,7 @@ function renderChart() {
     hit.setAttribute("height", plotH);
     hit.addEventListener("pointerdown", event => {
       state.draggingHandle = i;
+      state.draggingSource = "2d";
       state.selectedBreakpointIndex = i;
       state.placingBreakpoint = false;
       updateInteractionState();
@@ -1273,10 +1309,11 @@ function build3dBreakpointOverlay(overlayGroup, viewport) {
 function read3dOptions() {
   const rawColor = els.colorBy3d ? els.colorBy3d.value : "segment";
   return {
-    renderType: els.renderType3d ? els.renderType3d.value : "ribbon",
+    renderType: els.renderType3d ? els.renderType3d.value : "combined",
     colorMode: rawColor === "segment" ? "custom" : rawColor,
     gradeStepM: Math.max(10, Number(els.gradeStep3d && els.gradeStep3d.value) || 100),
     basemap: els.basemap3d ? els.basemap3d.value : "osm",
+    terrain3d: els.terrain3d ? Boolean(els.terrain3d.checked) : true,
     roadWidthM: Math.max(0.5, Number(els.roadWidth3d && els.roadWidth3d.value) || 8),
     zScale: Math.max(0.1, Number(els.zScale3d && els.zScale3d.value) || 1),
     colorResolver: segmentColorAtDistance,
@@ -1291,7 +1328,7 @@ function sync3dOptionsFromControls() {
 
 function init3dRoute() {
   if (!state.route || state.route3d.viewport) return;
-  if (!window.THREE || (!THREE.MapControls && !THREE.OrbitControls) || !window.Gpx3DViewer) {
+  if (!window.THREE || !window.Gpx3DViewer) {
     els.route3dStatus.textContent = "3D unavailable. Three.js CDN could not be loaded; 2D profile still works.";
     return;
   }
@@ -1304,6 +1341,7 @@ function init3dRoute() {
     legendTicksEl: els.route3dLegendTicks,
     attributionEl: els.route3dAttribution,
     onStatus: show3dToast,
+    shouldSuppressPan: event => pick3dBreakpointIndex(event) !== null,
     options: read3dOptions()
   });
 
@@ -1328,6 +1366,13 @@ function render3dRoute() {
   if (!state.route || !state.route3d.viewport) return;
   state.route3d.viewport.refreshRoute();
   resize3dRenderer();
+}
+
+function pick3dBreakpointIndex(event) {
+  if (!state.route3d.viewport) return null;
+  const hit = state.route3d.viewport.pickOverlayObject(event);
+  if (!hit || !hit.userData || typeof hit.userData.breakpointIndex !== "number") return null;
+  return hit.userData.breakpointIndex;
 }
 
 function nearestRouteDistanceFrom3D(event) {

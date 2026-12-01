@@ -12,6 +12,9 @@
   --primary: #4f7cff;
   --start: #2ea043;
   --end: #f85149;
+  --ctrl-h: 34px;
+  --ctrl-h-sm: 26px;
+  --toolbar-row-h: 36px;
 }
 
 * {
@@ -27,6 +30,16 @@ input[type="number"]::-webkit-outer-spin-button,
 input[type="number"]::-webkit-inner-spin-button {
   -webkit-appearance: none;
   margin: 0;
+}
+
+input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+  flex-shrink: 0;
 }
 
 /* Reusable 3D viewport overlays (legend, map attribution, hint, toast) */

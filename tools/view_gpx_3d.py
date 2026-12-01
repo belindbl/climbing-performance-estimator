@@ -46,6 +46,7 @@ from _gui_common import (
     TILE_PROVIDERS as BASEMAP_PROVIDERS,
     TILE_SIZE,
     USER_AGENT,
+    decode_terrarium_rgb,
     fetch_cached_tile,
     get_tile_session,
     prune_tile_cache,
@@ -58,8 +59,8 @@ GPX_NS = "http://www.topografix.com/GPX/1/1"
 DEFAULT_Z_SCALE = 1.0
 DEFAULT_ROAD_WIDTH_M = 8.0
 DEFAULT_RIBBON_DEPTH_M = 0.2
-DEFAULT_RENDER_TYPE = "ribbon"
-RENDER_TYPES = ("ribbon", "curtain", "both")
+DEFAULT_RENDER_TYPE = "combined"
+RENDER_TYPES = ("combined", "ribbon", "curtain")
 DEFAULT_COLOR_BY = "gradient"
 COLOR_MODES = ("gradient", "elev")
 DEFAULT_GRADE_STEP_M = 100.0
@@ -409,8 +410,75 @@ class BasemapTileMesh:
     y_min_m: float
     y_max_m: float
     zoom: int
+    x0: int
+    y0: int
     tile_count: int
     attribution: str
+
+
+TERRAIN_GRID_RES = 128
+TRAIL_TERRAIN_LIFT_M = 2.5
+
+
+def _sample_dem_bilinear(
+    dem_elevs: np.ndarray,
+    z: int,
+    x0: int,
+    y0: int,
+    lats: np.ndarray,
+    lons: np.ndarray,
+) -> np.ndarray:
+    """Vectorized bilinear sample of stitched Terrarium DEM elevations at (lats, lons)."""
+    h, w = dem_elevs.shape
+    n_tiles = float(2**z)
+    lat_rad = np.radians(np.clip(lats, -85.0511, 85.0511))
+    tx = (lons + 180.0) / 360.0 * n_tiles
+    ty = (1.0 - np.arcsinh(np.tan(lat_rad)) / math.pi) * 0.5 * n_tiles
+
+    fx = (tx - x0) * TILE_SIZE - 0.5
+    fy = (ty - y0) * TILE_SIZE - 0.5
+
+    ix0 = np.clip(np.floor(fx).astype(int), 0, w - 1)
+    iy0 = np.clip(np.floor(fy).astype(int), 0, h - 1)
+    ix1 = np.clip(ix0 + 1, 0, w - 1)
+    iy1 = np.clip(iy0 + 1, 0, h - 1)
+    dx = np.clip(fx - ix0, 0.0, 1.0)
+    dy = np.clip(fy - iy0, 0.0, 1.0)
+
+    e00 = dem_elevs[iy0, ix0]
+    e10 = dem_elevs[iy0, ix1]
+    e01 = dem_elevs[iy1, ix0]
+    e11 = dem_elevs[iy1, ix1]
+    top = e00 + (e10 - e00) * dx
+    bot = e01 + (e11 - e01) * dx
+    return top + (bot - top) * dy
+
+
+def _build_shaded_dem_rgb(dem_elevs: np.ndarray, min_ele: float, max_ele: float) -> np.ndarray:
+    """Generate a shaded hypsometric RGB texture directly from a Terrarium DEM grid."""
+    h, w = dem_elevs.shape
+    step_y = max(1, h // 512)
+    step_x = max(1, w // 512)
+    grid = dem_elevs[::step_y, ::step_x]
+
+    dy, dx = np.gradient(grid)
+    nx = -dx * 0.04
+    ny = dy * 0.04
+    nz = np.ones_like(grid)
+    n_len = np.sqrt(nx * nx + ny * ny + nz * nz)
+    shade = np.clip(0.55 + 0.65 * ((-0.5 * nx + 0.5 * ny + 0.707 * nz) / np.maximum(n_len, 1e-6)), 0.45, 1.25)
+
+    span = max(10.0, float(max_ele - min_ele))
+    t = np.clip((grid - min_ele) / span, 0.0, 1.0)
+    stops_t = np.array([0.0, 0.35, 0.70, 1.0])
+    stops_r = np.array([34.0, 58.0, 104.0, 182.0])
+    stops_g = np.array([48.0, 76.0, 102.0, 188.0])
+    stops_b = np.array([56.0, 66.0, 92.0, 194.0])
+
+    r = np.clip(np.interp(t, stops_t, stops_r) * shade, 0, 255).astype(np.uint8)
+    g = np.clip(np.interp(t, stops_t, stops_g) * shade, 0, 255).astype(np.uint8)
+    b = np.clip(np.interp(t, stops_t, stops_b) * shade, 0, 255).astype(np.uint8)
+    return np.stack((r, g, b), axis=-1)
 
 
 def _lon_to_tile_x(lon_deg: float, zoom: int) -> float:
@@ -536,6 +604,8 @@ def fetch_basemap_for_route(
         y_min_m=y_min_m,
         y_max_m=y_max_m,
         zoom=z,
+        x0=x0,
+        y0=y0,
         tile_count=cols * rows,
         attribution=attribution,
     )
@@ -553,13 +623,14 @@ def build_plotter(
     color_by: str = DEFAULT_COLOR_BY,
     grade_step_m: float = DEFAULT_GRADE_STEP_M,
     basemap: str = "osm",
+    terrain_3d: bool = True,
     basemap_zoom: int | None = None,
     basemap_opacity: float = 1.0,
     initial_start_km: float | None = None,
     initial_end_km: float | None = None,
     off_screen: bool = False,
 ):
-    """Create a PyVista Plotter with an optional OSM/Topo/Satellite basemap on z = 0."""
+    """Create a PyVista Plotter with an optional flat or 3D DEM-draped basemap."""
     import pyvista as pv
 
     enu = project_route_to_enu(route, z_scale=z_scale)
@@ -606,30 +677,64 @@ def build_plotter(
     end_init = total_km if initial_end_km is None else max(0.0, min(initial_end_km, total_km))
     segment_state = {"start_km": min(start_init, end_init), "end_km": max(start_init, end_init)}
 
-    # Optional basemap texture plane slightly below z = 0 to avoid z-fighting with ground trace
+    # Optional basemap: either 3D DEM terrain mesh (with draped imagery or shaded relief) or flat z = 0 plane
     basemap_actor = None
     basemap_note = "Basemap: off"
     if basemap != "none":
         try:
-            bm = fetch_basemap_for_route(
-                route,
-                enu,
-                provider=basemap,
-                zoom=basemap_zoom,
-            )
+            wants_terrain = terrain_3d or basemap == "dem"
+            dem_bm: BasemapTileMesh | None = None
+            dem_elevs: np.ndarray | None = None
+
+            if basemap == "dem":
+                dem_bm = fetch_basemap_for_route(
+                    route,
+                    enu,
+                    provider="dem",
+                    zoom=basemap_zoom,
+                )
+                dem_elevs = decode_terrarium_rgb(dem_bm.image_rgb)
+                bm = BasemapTileMesh(
+                    image_rgb=_build_shaded_dem_rgb(dem_elevs, enu.min_elevation_m, enu.max_elevation_m),
+                    x_min_m=dem_bm.x_min_m,
+                    x_max_m=dem_bm.x_max_m,
+                    y_min_m=dem_bm.y_min_m,
+                    y_max_m=dem_bm.y_max_m,
+                    zoom=dem_bm.zoom,
+                    x0=dem_bm.x0,
+                    y0=dem_bm.y0,
+                    tile_count=dem_bm.tile_count,
+                    attribution=dem_bm.attribution,
+                )
+            else:
+                bm = fetch_basemap_for_route(
+                    route,
+                    enu,
+                    provider=basemap,
+                    zoom=basemap_zoom,
+                )
+                if wants_terrain:
+                    try:
+                        dem_bm = fetch_basemap_for_route(route, enu, provider="dem")
+                        dem_elevs = decode_terrarium_rgb(dem_bm.image_rgb)
+                    except Exception as dem_exc:
+                        print(f"Warning: DEM tiles unavailable ({dem_exc}); falling back to flat basemap.", file=sys.stderr)
+
             z_plane = -max(scene_span * 0.001, 0.5)
             plane_center = (
                 0.5 * (bm.x_min_m + bm.x_max_m),
                 0.5 * (bm.y_min_m + bm.y_max_m),
                 z_plane,
             )
+            use_3d_mesh = wants_terrain and dem_bm is not None and dem_elevs is not None
+            grid_res = TERRAIN_GRID_RES if use_3d_mesh else 1
             map_plane = pv.Plane(
                 center=plane_center,
                 direction=(0.0, 0.0, 1.0),
                 i_size=bm.x_max_m - bm.x_min_m,
                 j_size=bm.y_max_m - bm.y_min_m,
-                i_resolution=1,
-                j_resolution=1,
+                i_resolution=grid_res,
+                j_resolution=grid_res,
             )
             map_plane.texture_map_to_plane(
                 origin=(bm.x_min_m, bm.y_min_m, z_plane),
@@ -637,17 +742,41 @@ def build_plotter(
                 point_v=(bm.x_min_m, bm.y_max_m, z_plane),
                 inplace=True,
             )
+
+            if use_3d_mesh and dem_bm is not None and dem_elevs is not None:
+                # Align DEM baseline to GPX median elevation, and project the visual 3D trail onto top of DEM
+                route_lats = np.array([p.latitude for p in route.points], dtype=float)
+                route_lons = np.array([p.longitude for p in route.points], dtype=float)
+                route_dem = _sample_dem_bilinear(dem_elevs, dem_bm.zoom, dem_bm.x0, dem_bm.y0, route_lats, route_lons)
+                if enu.has_elevation:
+                    offset_m = float(np.median(enu.elevation_m - route_dem))
+                else:
+                    offset_m = 0.0
+
+                cos_lat = math.cos(math.radians(enu.center_lat))
+                pts_mesh = map_plane.points
+                mesh_lons = enu.center_lon + np.degrees(pts_mesh[:, 0] / (EARTH_RADIUS_M * cos_lat))
+                mesh_lats = enu.center_lat + np.degrees(pts_mesh[:, 1] / EARTH_RADIUS_M)
+                mesh_elevs = _sample_dem_bilinear(dem_elevs, dem_bm.zoom, dem_bm.x0, dem_bm.y0, mesh_lats, mesh_lons)
+                pts_mesh[:, 2] = (mesh_elevs + offset_m - enu.min_elevation_m) * z_scale
+                map_plane.points = pts_mesh
+                map_plane.compute_normals(inplace=True)
+
+                # Project visual trail onto top of the DEM mesh (keeps gradient/elev colors from original GPX)
+                pts_3d[:, 2] = (route_dem + offset_m - enu.min_elevation_m) * z_scale + TRAIL_TERRAIN_LIFT_M
+
             texture = pv.Texture(bm.image_rgb)
             basemap_actor = plotter.add_mesh(
                 map_plane,
                 name="basemap_plane",
                 texture=texture,
                 opacity=basemap_opacity,
-                lighting=False,
+                lighting=use_3d_mesh,
             )
             basemap_actor.mapper.SetResolveCoincidentTopologyToPolygonOffset()
             basemap_actor.mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(2.0, 2.0)
-            basemap_note = f"Basemap: {basemap} (z={bm.zoom}, {bm.tile_count} tiles)  •  {bm.attribution}"
+            terrain_tag = " + 3D DEM" if (use_3d_mesh and basemap != "dem") else ""
+            basemap_note = f"Basemap: {basemap}{terrain_tag} (z={bm.zoom}, {bm.tile_count} tiles)  •  {bm.attribution}"
         except Exception as exc:
             basemap_note = f"Basemap unavailable ({exc})"
             print(f"Warning: could not load {basemap} basemap: {exc}", file=sys.stderr)
@@ -687,8 +816,8 @@ def build_plotter(
             "unconstrained_font_size": True,
             "fmt": scalar_fmt,
         }
-        show_ribbon = render_type in ("ribbon", "both")
-        show_curtain = render_type in ("curtain", "both")
+        show_ribbon = render_type in ("ribbon", "combined", "both")
+        show_curtain = render_type in ("curtain", "combined", "both")
 
         if show_ribbon:
             route_line = _build_polyline(seg_pts, seg_scalars, scalar_name=scalar_name)
@@ -1013,7 +1142,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="render_type",
         choices=RENDER_TYPES,
         default=DEFAULT_RENDER_TYPE,
-        help=f"3D path geometry: flat road ribbon, vertical curtain to map plane, or both (default: {DEFAULT_RENDER_TYPE})",
+        help=f"Path type: flat road ribbon, vertical curtain to map plane, or combined (default: {DEFAULT_RENDER_TYPE})",
     )
     parser.add_argument(
         "--color",
@@ -1030,9 +1159,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--basemap",
-        choices=("osm", "topo", "sat", "none"),
+        choices=("osm", "topo", "sat", "dem", "none"),
         default="osm",
-        help="Basemap tile layer on the ground plane (default: osm)",
+        help="Basemap tile layer draped onto 3D DEM terrain or flat plane (default: osm)",
+    )
+    parser.add_argument(
+        "--flat-basemap",
+        action="store_true",
+        help="Render basemap on a flat z=0 plane instead of 3D Terrarium DEM terrain",
     )
     parser.add_argument(
         "--basemap-zoom",
@@ -1118,6 +1252,7 @@ def main(argv: list[str] | None = None) -> None:
         color_by=args.color_by,
         grade_step_m=args.grade_step,
         basemap=args.basemap,
+        terrain_3d=not args.flat_basemap,
         basemap_zoom=args.basemap_zoom,
         basemap_opacity=args.basemap_opacity,
         initial_start_km=args.start_km,

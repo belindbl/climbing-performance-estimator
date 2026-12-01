@@ -1,21 +1,3 @@
-:root {
-  --bg: #0f1419;
-  --panel: #171d24;
-  --panel-2: #202832;
-  --ink: #edf2f7;
-  --muted: #9aa4b2;
-  --line: #303a46;
-  --button: #26313d;
-  --button-hover: #364351;
-  --primary: #4f7cff;
-  --start: #2ea043;
-  --end: #f85149;
-}
-
-* {
-  box-sizing: border-box;
-}
-
 html,
 body {
   height: 100%;
@@ -65,8 +47,9 @@ body {
 .control-group {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  height: var(--toolbar-row-h);
+  gap: 10px;
+  padding: 0 10px;
   background: var(--panel-2);
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -77,43 +60,46 @@ body {
 .control-group label {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  white-space: nowrap;
 }
 
 select,
 input[type="number"] {
+  height: var(--ctrl-h-sm);
   background: var(--bg);
   color: var(--ink);
   border: 1px solid var(--line);
   border-radius: 4px;
-  padding: 3px 6px;
+  padding: 0 6px;
   font-size: 12px;
 }
 
-input[type="number"] {
-  width: 58px;
-  -moz-appearance: textfield;
+select {
+  min-width: 88px;
 }
 
-input[type="number"]::-webkit-outer-spin-button,
-input[type="number"]::-webkit-inner-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
+input[type="number"] {
+  width: 62px;
 }
 
 button,
 .file-button {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  height: var(--toolbar-row-h);
+  min-width: 64px;
   gap: 6px;
   background: var(--button);
   color: var(--ink);
   border: 1px solid var(--line);
   border-radius: 6px;
-  padding: 6px 10px;
+  padding: 0 12px;
   font-size: 12px;
   cursor: pointer;
   user-select: none;
+  white-space: nowrap;
 }
 
 button:hover,
@@ -154,115 +140,11 @@ button.primary {
   font-size: 18px;
   font-weight: 600;
   pointer-events: none;
+  z-index: 6;
 }
 
-/* Left-side, left-aligned color scale legend */
-.legend {
-  position: absolute;
-  left: 16px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  pointer-events: none;
-  user-select: none;
-}
-
-.legend-title {
-  font-size: 11px;
-  color: var(--ink);
-  text-align: left;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
-}
-
-.legend-body {
-  display: flex;
-  align-items: stretch;
-  gap: 7px;
-}
-
-.legend-bar {
-  width: 14px;
+.gpx3d-legend-bar {
   height: 220px;
-  border-radius: 2px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-}
-
-.legend-ticks {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  font-size: 10px;
-  color: var(--ink);
-  text-align: left;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
-}
-
-.hint-bar {
-  position: absolute;
-  top: 10px;
-  left: 16px;
-  font-size: 11px;
-  color: var(--muted);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
-  pointer-events: none;
-}
-
-.status-toast {
-  position: absolute;
-  top: 10px;
-  right: 16px;
-  font-size: 11px;
-  color: var(--ink);
-  background: rgba(23, 29, 36, 0.86);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 5px 10px;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.18s ease;
-}
-
-.status-toast.visible {
-  opacity: 1;
-}
-
-.map-attribution {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  max-width: min(560px, 100%);
-  padding: 5px 10px;
-  border-radius: 6px 0 0 0;
-  background: var(--panel);
-  border-top: 1px solid var(--line);
-  border-left: 1px solid var(--line);
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--muted);
-  text-align: right;
-}
-
-.map-attribution.hidden {
-  display: none;
-}
-
-.map-attribution a {
-  color: #8ab4f8;
-  text-decoration: none;
-}
-
-.map-attribution a:hover {
-  text-decoration: underline;
-}
-
-.map-attribution .disclaimer {
-  display: block;
-  margin-top: 2px;
-  font-size: 10px;
-  color: #7d8590;
 }
 
 /* Single dual-handle crop slider bar at the bottom */
@@ -278,7 +160,7 @@ button.primary {
 
 .range-slider {
   position: relative;
-  width: min(760px, 100%);
+  width: min(1200px, 100%);
   height: 24px;
   display: flex;
   align-items: center;
@@ -331,18 +213,12 @@ button.primary {
   cursor: ew-resize;
 }
 
-#cropStart::-webkit-slider-thumb {
-  background: var(--start);
-}
-
+#cropStart::-webkit-slider-thumb,
 #cropStart::-moz-range-thumb {
   background: var(--start);
 }
 
-#cropEnd::-webkit-slider-thumb {
-  background: var(--end);
-}
-
+#cropEnd::-webkit-slider-thumb,
 #cropEnd::-moz-range-thumb {
   background: var(--end);
 }

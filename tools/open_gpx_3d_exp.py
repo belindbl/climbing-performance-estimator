@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import functools
-import http.server
 from pathlib import Path
 import socketserver
 import sys
@@ -24,22 +23,18 @@ for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
         sys.path.insert(0, _p)
 
 from _gui_common import (
+    NoStoreGuiHandler,
     first_available_port,
     prune_tile_cache,
     try_serve_tile_request,
 )
 
 
-class Gpx3dExpHandler(http.server.SimpleHTTPRequestHandler):
+class Gpx3dExpHandler(NoStoreGuiHandler):
     def __init__(self, *args, repo_root: Path, initial_gpx: Path | None = None, **kwargs) -> None:
         self.repo_root = repo_root
         self.initial_gpx = initial_gpx
         super().__init__(*args, directory=str(repo_root), **kwargs)
-
-    def end_headers(self) -> None:
-        if not self.path.startswith("/api/tiles/"):
-            self.send_header("Cache-Control", "no-store")
-        super().end_headers()
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)

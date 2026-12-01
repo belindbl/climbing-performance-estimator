@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GPX 3D Viewer (Experimental Three.js)</title>
+  <link rel="stylesheet" href="/tools/shared/theme.css">
   <link rel="stylesheet" href="gpx_3d_exp.css">
 </head>
 <body>
@@ -16,15 +17,15 @@
 
       <div class="controls">
         <div class="control-group">
-          <label>Type
-            <select id="renderType">
-              <option value="ribbon" selected>ribbon</option>
+          <label>Path type
+            <select id="renderType" autocomplete="off">
+              <option value="combined" selected>combined</option>
               <option value="curtain">curtain</option>
-              <option value="both">both</option>
+              <option value="ribbon">ribbon</option>
             </select>
           </label>
           <label>Color
-            <select id="colorBy">
+            <select id="colorBy" autocomplete="off">
               <option value="gradient" selected>gradient</option>
               <option value="elev">elev</option>
             </select>
@@ -36,12 +37,16 @@
 
         <div class="control-group">
           <label>Basemap
-            <select id="basemap">
+            <select id="basemap" autocomplete="off">
               <option value="osm" selected>osm</option>
               <option value="topo">topo</option>
               <option value="sat">sat</option>
+              <option value="dem">dem</option>
               <option value="none">none</option>
             </select>
+          </label>
+          <label title="Drape basemap imagery onto 3D Terrarium DEM terrain">
+            <input id="terrain3d" type="checkbox" checked> 3D Terrain
           </label>
           <label>Width (m)
             <input id="roadWidth" type="number" min="0.5" step="0.5" value="8">
@@ -64,18 +69,18 @@
 
     <div class="viewport-wrap" id="viewportWrap">
       <div id="canvasHost"></div>
-      <div class="hint-bar">L-Drag: Pan X/Y &nbsp;•&nbsp; Mid/R-Drag: Look (camera-centered) &nbsp;•&nbsp; Scroll: Forward/Back &nbsp;•&nbsp; Shift+Scroll: Altitude &nbsp;•&nbsp; Keys: [M] Map [N] North [T] Top [F] Flip [E] Export</div>
-      <div class="status-toast" id="statusToast"></div>
+      <div class="gpx3d-hint-bar">L-Drag: Pan X/Y &nbsp;•&nbsp; Mid/R-Drag: Look (camera-centered) &nbsp;•&nbsp; Scroll: Forward/Back &nbsp;•&nbsp; Shift+Scroll: Altitude &nbsp;•&nbsp; Keys: [M] Map [N] North [T] Top [F] Flip [E] Export</div>
+      <div class="gpx3d-status-toast" id="statusToast"></div>
 
-      <div class="legend" id="legend">
-        <div class="legend-title" id="legendTitle">Gradient (%) (100 m)</div>
-        <div class="legend-body">
-          <canvas class="legend-bar" id="legendBar" width="16" height="220"></canvas>
-          <div class="legend-ticks" id="legendTicks"></div>
+      <div class="gpx3d-legend hidden" id="legend">
+        <div class="gpx3d-legend-title" id="legendTitle">Gradient (%) (100 m)</div>
+        <div class="gpx3d-legend-body">
+          <canvas class="gpx3d-legend-bar" id="legendBar" width="16" height="220"></canvas>
+          <div class="gpx3d-legend-ticks" id="legendTicks"></div>
         </div>
       </div>
 
-      <div class="map-attribution" id="mapAttribution" aria-live="polite"></div>
+      <div class="gpx3d-map-attribution hidden" id="mapAttribution" aria-live="polite"></div>
     </div>
 
     <footer class="crop-bar">
@@ -90,6 +95,7 @@
   </div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-  <script src="gpx_3d_exp.js?v=2"></script>
+  <script src="/tools/shared/gpx_3d_viewer.js"></script>
+  <script src="gpx_3d_exp.js"></script>
 </body>
 </html>

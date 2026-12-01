@@ -17,7 +17,7 @@ TILE_CACHE_DIR = Path(tempfile.gettempdir()) / "cl_perf_tile_cache"
 TILE_CACHE_MAX_BYTES = 100 * 1024 * 1024  # 100 MiB
 TILE_CACHE_TTL_DAYS = 30.0
 USER_AGENT = "cl-perf-dev-visualizer/0.1 (local GPX 3D inspection)"
-TILE_ROUTE_RE = re.compile(r"^/api/tiles/(osm|topo|sat)/(\d+)/(\d+)/(\d+)\.png$")
+TILE_ROUTE_RE = re.compile(r"^/api/tiles/(osm|topo|sat|dem)/(\d+)/(\d+)/(\d+)\.png$")
 
 TILE_PROVIDERS: dict[str, dict[str, str | int]] = {
     "osm": {
@@ -35,7 +35,27 @@ TILE_PROVIDERS: dict[str, dict[str, str | int]] = {
         "max_zoom": 17,
         "attribution": "Imagery (c) Esri World Imagery",
     },
+    "dem": {
+        "url": "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png",
+        "max_zoom": 14,
+        "attribution": "Elevation: Mapzen / AWS Open Data Terrarium",
+    },
 }
+
+
+def decode_terrarium_rgb(rgb):
+    """Decode AWS/Mapzen Terrarium RGB values to elevation in meters.
+
+    Formula: ``(R * 256 + G + B / 256) - 32768``.
+    Works with either a 3-tuple of numbers or a NumPy array of shape ``(..., 3)``.
+    """
+    if isinstance(rgb, (tuple, list)):
+        r, g, b = float(rgb[0]), float(rgb[1]), float(rgb[2])
+        return (r * 256.0 + g + b / 256.0) - 32768.0
+    r = rgb[..., 0].astype(float)
+    g = rgb[..., 1].astype(float)
+    b = rgb[..., 2].astype(float)
+    return (r * 256.0 + g + b / 256.0) - 32768.0
 
 _TILE_SESSION: requests.Session | None = None
 
@@ -178,3 +198,12 @@ def try_serve_tile_request(
     handler.end_headers()
     handler.wfile.write(tile_bytes)
     return True
+
+
+class NoStoreGuiHandler(http.server.SimpleHTTPRequestHandler):
+    """Base static handler that disables browser caching for local dev assets (excluding tiles)."""
+
+    def end_headers(self) -> None:
+        if not self.path.startswith("/api/tiles/"):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()

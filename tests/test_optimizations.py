@@ -107,6 +107,7 @@ def test_tile_route_regex_and_try_serve_tile_request(tmp_path: Path) -> None:
     assert TILE_ROUTE_RE.match("/api/tiles/osm/14/8420/5875.png")
     assert TILE_ROUTE_RE.match("/api/tiles/topo/12/100/200.png")
     assert TILE_ROUTE_RE.match("/api/tiles/sat/15/1/2.png")
+    assert TILE_ROUTE_RE.match("/api/tiles/dem/13/4240/2940.png")
     assert not TILE_ROUTE_RE.match("/api/tiles/invalid/14/1/2.png")
     assert not TILE_ROUTE_RE.match("/api/routes/hydrate")
 
@@ -130,3 +131,22 @@ def test_tile_route_regex_and_try_serve_tile_request(tmp_path: Path) -> None:
     other_handler = _FakeHandler()
     assert try_serve_tile_request(other_handler, "/api/scenarios/active", cache_dir=tmp_path) is False  # type: ignore[arg-type]
     assert other_handler.status is None
+
+
+def test_decode_terrarium_rgb() -> None:
+    import numpy as np
+    import pytest
+    from _gui_common import TILE_PROVIDERS, decode_terrarium_rgb
+
+    assert "dem" in TILE_PROVIDERS
+    # Sea level: (128 * 256 + 0 + 0) - 32768 == 0.0 m
+    assert decode_terrarium_rgb((128, 0, 0)) == pytest.approx(0.0)
+    # 1960.5 m: 32768 + 1960.5 = 34728.5 -> R=135, G=168, B=128
+    assert decode_terrarium_rgb((135, 168, 128)) == pytest.approx(1960.5)
+    # Below sea level (-100 m): 32668 -> R=127, G=156, B=0
+    assert decode_terrarium_rgb((127, 156, 0)) == pytest.approx(-100.0)
+
+    arr = np.array([[[128, 0, 0], [135, 168, 128]]], dtype=np.uint8)
+    decoded = decode_terrarium_rgb(arr)
+    assert decoded.shape == (1, 2)
+    assert np.allclose(decoded, [[0.0, 1960.5]])
