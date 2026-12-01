@@ -31,6 +31,13 @@ const state = {
   }
 };
 
+const PARAM_TOLERANCES = {
+  riderMassKg: 1.0,
+  bikeMassKg: 0.3,
+  cdaM2: 0.03,
+  crr: 0.0005
+};
+
 const els = {
   profileView: document.getElementById("profileView"),
   route3dView: document.getElementById("route3dView"),
@@ -696,22 +703,30 @@ function renderResults() {
     showError(error.message);
     return;
   }
+  const formatRange = (value, low, high, decimals, unit = "") => {
+    const suffix = unit ? ` ${unit}` : "";
+    const main = `${value.toFixed(decimals)}${suffix}`;
+    if (Math.abs(high - low) < 1e-4) {
+      return main;
+    }
+    return `${main} (${low.toFixed(decimals)}–${high.toFixed(decimals)})`;
+  };
   els.routeSummary.textContent = `${(state.route.distanceM / 1000).toFixed(2)} km, ${state.route.ascentM.toFixed(0)} m ascent, ${formatTime(state.route.durationS)}`;
-  els.wkg.textContent = result.wkg.toFixed(2);
-  els.power.textContent = `${result.totalPowerW.toFixed(0)} W`;
-  els.aero.textContent = `${result.aeroPowerW.toFixed(0)} W`;
+  els.wkg.textContent = formatRange(result.wkg, result.wkgLow, result.wkgHigh, 2);
+  els.power.textContent = formatRange(result.totalPowerW, result.totalPowerLowW, result.totalPowerHighW, 0, "W");
+  els.aero.textContent = formatRange(result.aeroPowerW, result.aeroPowerLowW, result.aeroPowerHighW, 0, "W");
   els.gradient.textContent = `${result.gradientPercent.toFixed(1)} %`;
   els.aslpPower.textContent = `${result.aslpPowerW.toFixed(0)} W (${result.aslpPowerLowW.toFixed(0)}–${result.aslpPowerHighW.toFixed(0)})`;
   els.aslpWkg.textContent = `${result.aslpWkg.toFixed(2)} (${result.aslpWkgLow.toFixed(2)}–${result.aslpWkgHigh.toFixed(2)})`;
   els.draftingPowerRange.textContent = result.hasMotoDraft
-    ? `${result.totalPowerLowW.toFixed(0)}–${result.totalPowerHighW.toFixed(0)} W`
+    ? `${result.motoPowerLowW.toFixed(0)}–${result.motoPowerHighW.toFixed(0)} W`
     : "--";
   els.standardWkg.textContent = result.standard60Wkg.toFixed(2);
   els.vam.textContent = `${result.vam.toFixed(0)} m/h`;
   els.altitudeLoss.textContent = `${result.altitudeLossPercent.toFixed(1)} %`;
   els.gravityPower.textContent = `${result.gravityPowerW.toFixed(0)} W`;
   els.rollingPower.textContent = `${result.rollingPowerW.toFixed(0)} W`;
-  els.advancedAeroPower.textContent = `${result.aeroPowerW.toFixed(0)} W`;
+  els.advancedAeroPower.textContent = formatRange(result.aeroPowerW, result.aeroPowerLowW, result.aeroPowerHighW, 0, "W");
   els.stillAirAeroPower.textContent = `${result.stillAirAeroPowerW.toFixed(0)} W`;
   els.windDeltaPower.textContent = `${formatSigned(result.windDeltaPowerW.toFixed(0))} W`;
   els.headwindReadout.textContent = `${formatSigned(result.headwindMS.toFixed(2))} m/s`;
@@ -829,6 +844,8 @@ function calculatePower() {
   let gravityWork = 0;
   let rollingWork = 0;
   let aeroWork = 0;
+  let aeroWorkLow = 0;
+  let aeroWorkHigh = 0;
   let stillAirAeroWork = 0;
   let propulsiveWork = 0;
   let propulsiveWorkLow = 0;
@@ -932,6 +949,8 @@ function calculatePower() {
       gravityWork += gravitySlice;
       rollingWork += rollingSlice;
       aeroWork += aeroSlice;
+      aeroWorkLow += aeroSliceLow;
+      aeroWorkHigh += aeroSliceHigh;
       stillAirAeroWork += stillAirAeroSlice;
       propulsiveWork += propulsiveSlice;
       propulsiveWorkLow += propulsiveSliceLow;
@@ -952,14 +971,48 @@ function calculatePower() {
   }
 
   const totalPowerW = propulsiveWork / route.durationS;
-  const totalPowerLowW = propulsiveWorkLow / route.durationS;
-  const totalPowerHighW = propulsiveWorkHigh / route.durationS;
+  const motoPowerLowW = propulsiveWorkLow / route.durationS;
+  const motoPowerHighW = propulsiveWorkHigh / route.durationS;
+  const gravityPowerW = gravityWork / route.durationS;
+  const rollingPowerW = rollingWork / route.durationS;
+  const aeroPowerW = aeroWork / route.durationS;
+  const aeroMotoLowW = aeroWorkLow / route.durationS;
+  const aeroMotoHighW = aeroWorkHigh / route.durationS;
+
+  // First-order RSS sensitivity from fixed typical parameter tolerances
+  const massLinkedPowerW = Math.max(0, gravityPowerW + rollingPowerW);
+  const dP_riderMass = totalMass > 0 ? (PARAM_TOLERANCES.riderMassKg / totalMass) * massLinkedPowerW : 0;
+  const dP_bikeMass = totalMass > 0 ? (PARAM_TOLERANCES.bikeMassKg / totalMass) * massLinkedPowerW : 0;
+  const dP_crr = baseCrr > 0 ? (PARAM_TOLERANCES.crr / baseCrr) * Math.max(0, rollingPowerW) : 0;
+  const dP_cda = cda > 0 ? (PARAM_TOLERANCES.cdaM2 / cda) * Math.max(0, aeroPowerW) : 0;
+  const rssPowerW = Math.hypot(dP_riderMass, dP_bikeMass, dP_crr, dP_cda);
+  const rssAeroPowerW = dP_cda;
+
+  // Exact partial derivative of W/kg = P / m_r w.r.t. rider mass (cancels most gravity/rolling mass scaling)
+  const dWkg_riderMass =
+    riderMass > 0 && totalMass > 0
+      ? (Math.abs((bikeMass / totalMass) * massLinkedPowerW + Math.max(0, aeroPowerW)) / (riderMass * riderMass)) *
+        PARAM_TOLERANCES.riderMassKg
+      : 0;
+  const rssWkg =
+    riderMass > 0
+      ? Math.hypot(dWkg_riderMass, dP_bikeMass / riderMass, dP_crr / riderMass, dP_cda / riderMass)
+      : 0;
+
+  const totalPowerLowW = Math.max(0, motoPowerLowW - rssPowerW);
+  const totalPowerHighW = motoPowerHighW + rssPowerW;
+  const aeroPowerLowW = Math.max(0, aeroMotoLowW - rssAeroPowerW);
+  const aeroPowerHighW = aeroMotoHighW + rssAeroPowerW;
+  const wkg = totalPowerW / riderMass;
+  const wkgLow = Math.max(0, motoPowerLowW / riderMass - rssWkg);
+  const wkgHigh = motoPowerHighW / riderMass + rssWkg;
+
   const standard60PowerW = standardPropulsiveWork / route.durationS;
   const cpFraction = cpRemainingFractionAtAltitude(route.avgAltitudeM);
   const [cpFractionLow, cpFractionHigh] = cpRemainingFractionRangeAtAltitude(route.avgAltitudeM);
   const aslpPowerW = totalPowerW / cpFraction;
-  const aslpPowerLowW = totalPowerLowW / cpFractionHigh;
-  const aslpPowerHighW = totalPowerHighW / cpFractionLow;
+  const aslpPowerLowW = motoPowerLowW / cpFractionHigh;
+  const aslpPowerHighW = motoPowerHighW / cpFractionLow;
   const averageTemperatureC = weatherWeightedTimeS > 0
     ? temperatureTimeSum / weatherWeightedTimeS
     : readNumber(els.temperature);
@@ -983,14 +1036,20 @@ function calculatePower() {
     totalPowerW,
     totalPowerLowW,
     totalPowerHighW,
+    motoPowerLowW,
+    motoPowerHighW,
     hasMotoDraft: segmentStats.some(stat => stat.type === "moto"),
-    gravityPowerW: gravityWork / route.durationS,
-    rollingPowerW: rollingWork / route.durationS,
-    aeroPowerW: aeroWork / route.durationS,
+    gravityPowerW,
+    rollingPowerW,
+    aeroPowerW,
+    aeroPowerLowW,
+    aeroPowerHighW,
     stillAirAeroPowerW: stillAirAeroWork / route.durationS,
     windDeltaPowerW: (aeroWork - stillAirAeroWork) / route.durationS,
     brakingPowerW: brakingWork / route.durationS,
-    wkg: totalPowerW / riderMass,
+    wkg,
+    wkgLow,
+    wkgHigh,
     standard60Wkg: standard60PowerW / standardRiderMass,
     gradientPercent: route.ascentM / route.distanceM * 100,
     vam: route.ascentM / (route.durationS / 3600),
