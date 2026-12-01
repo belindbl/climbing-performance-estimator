@@ -1,12 +1,12 @@
 # Climbing Performance Estimator
 
-A local tool for estimating cycling performance from GPX rides, comparing efforts on the same climb, and inspecting the assumptions behind each estimate. The command-line workflow is the primary entry point; browser tools remain available for route inspection.
+A local tool for estimating cycling performance from GPX rides, comparing efforts on the same climb, and inspecting the assumptions behind each estimate. The command-line workflow is the primary entry point; browser and desktop 3D tools are available for route inspection and segmentation.
 
 The project was developed as a technical exploration of applied physics modelling, geospatial processing, browser-based visualisation, and analytical workflow design. Rather than functioning as a consumer training application, the repository exists primarily as a demonstration of software engineering, data processing, modelling, and interface development skills.
 
 It combines GPX parsing, environmental context modelling, interactive route segmentation, numerical analysis, and visual tooling into a cohesive local workflow.
 
-## Setup and Development
+## Setup and Usage
 
 The project uses [uv](https://docs.astral.sh/uv/) to manage Python and dependencies. It targets Python 3.12, as recorded in `.python-version` and `pyproject.toml`.
 
@@ -32,9 +32,20 @@ uv run cl-perf estimate data/ride.gpx --rider "Rider A" --rider-mass-kg 66 `
 
 Use `--climb 2` to select one detected climb, `--start-km 4.2 --end-km 9.6` to choose an exact section, `--full-route` to analyze the whole file, or `--format json` for structured output. `uv run cl-perf estimate --help` lists all options.
 
-Power values are estimated from GPX timing and elevation with the listed rider and bike assumptions; they are not power-meter readings. The CLI comparison estimator fetches temperature, surface pressure, and humidity for air density when timestamped route data permits. If API weather is unavailable, pass all three reference options: `--reference-temperature-c`, `--reference-pressure-hpa`, and `--reference-humidity-pct`. Wind effects are not included in the CLI comparison estimate.
+Use `uv add <package>` for runtime dependencies and `uv add --dev <package>` for development dependencies. These commands update `pyproject.toml` and `uv.lock` together.
 
-### GPX modeling path and assumptions
+### Route Inspection and Visualisation Tools
+
+```powershell
+uv run python tools/open_segment_gui.py
+uv run python tools/gpx_comp.py data/ride.gpx
+uv run python tools/open_gpx_3d_exp.py "data/gpx/Alpe d'Huez.gpx"
+uv run --group dev python tools/view_gpx_3d.py "data/gpx/Alpe d'Huez.gpx"
+```
+
+## Modeling Path and Assumptions
+
+Power values are estimated from GPX timing and elevation with the listed rider and bike assumptions; they are not power-meter readings. The CLI comparison estimator fetches temperature, surface pressure, and humidity for air density when timestamped route data permits. If API weather is unavailable, pass all three reference options: `--reference-temperature-c`, `--reference-pressure-hpa`, and `--reference-humidity-pct`. Wind effects are not included in the CLI comparison estimate.
 
 The GPX workflow uses one segment-work estimator for both ordinary routes and routes with user-defined adjustments. It calculates gravity, rolling-resistance, and aerodynamic work across timed route segments, then divides by total elapsed time. Without adjustments, each route segment uses the rider's base bike assumptions.
 
@@ -42,139 +53,68 @@ Air density in the GPX workflow is calculated from weather sample temperature, s
 
 The browser GUI estimates segment power and displays altitude-adjusted sea-level power (aSLP) as an estimated value with an approximate low–high range. That range is based on published confidence intervals for group-mean critical-power decline with altitude; it is not an individual-rider prediction interval.
 
-Use `uv add <package>` for runtime dependencies and `uv add --dev <package>` for development dependencies. These commands update `pyproject.toml` and `uv.lock` together.
-
-The route inspection tools can still be opened when a visual check is useful:
-
-```powershell
-uv run python tools/gpx_comp.py data/ride.gpx
-uv run python tools/open_segment_gui.py
-```
-
----
-
-# Preview
-
-## 3D Route Segmentation
-
-Interactive route segmentation using a 3D terrain-style route visualisation.
-
-![3D route segmentation UI](docs/assets/3D.png)
-
-## 2D Elevation Profile
-
-Breakpoint editing and segment inspection through a distance-elevation profile.
-
-![2D elevation profile UI](docs/assets/2D.png)
-
-## Advanced Metrics
-
-Detailed breakdown panels exposing component-level analytical outputs.
-
-![Advanced metrics panel](docs/assets/Advanced.png)
-
----
-
-# Technical Focus
-
-- geospatial route parsing and processing
-- physics-informed performance estimation
-- structured analytical workflows
-- environmental and weather-context integration
-- reproducible scenario modelling
-
----
-
-# Core Features
-
-## GPX Route Processing
-
-The project parses GPX tracks into structured route representations including:
-
-- route geometry
-- elevation profiles
-- timestamps
-- gradients
-- heading information
-- segment-level statistics
-
-## Interactive Route Segmentation
-
-The browser-based GUI allows routes to be segmented interactively through breakpoint placement.
-
-The segmentation workflow supports:
-
-- draggable breakpoints
-- editable segment boundaries
-- cyclist paceline position by wheel number
-- optional motorcycle drafting intervals with an estimated gap in metres
-- synchronised 2D and 3D visualisation
-- live analytical updates
-
-The 3D view focuses on:
-
-- route geometry interpretation
-- terrain shape inspection
-- spatial route context
-- segment positioning relative to route topology
-
-The 3D rendering layer is implemented through a browser-based Three.js workflow integrated with the local Python backend.
-
-### Drafting assumptions
+### Drafting Assumptions
 
 The GUI offers solo riding, first through fourth wheel in a cyclist paceline, and motorcycle drafting as separate segment choices. The wheel-position drag factors (0.96, 0.53, 0.47, 0.44) come from wind-tunnel measurements for a four-rider uphill formation. They are approximate outside the study's conditions, including its 7.5% gradient and 6 m/s speed.
 
 Motorcycle drafting accepts estimated gaps per interval, with a mean-gap fallback when only one distance is known. The wind-tunnel curve supplies the point estimate; a more draft-favorable CFD-RANS fit supplies a lower aero-coefficient scenario. The GUI shows the resulting modeled-power span. This is a comparison of study data series, not a statistical confidence interval; the paper reports that RANS overpredicts the far-wake effect beyond about 4.8 m. See [the curve-fit notes](docs/motorcycle-drafting-fit.md) for data, fit diagnostics, and limits.
 
-## Environmental Context Integration
+## Technical Focus
 
-Weather samples can adjust wind by segment heading in the GUI and workflow API. The workflow also accepts a constant headwind or tailwind directly. Weather-derived adjustments depend on sample availability, segment timestamps, heading, and wind exposure assumptions.
+- geospatial route parsing and processing (including `.gpx.gz`)
+- physics-informed performance estimation
+- structured analytical workflows
+- environmental and weather-context integration
+- reproducible scenario modelling
 
-- wind direction handling
-- wind speed integration
-- route heading interaction
-- per-segment wind components
-- environmental scenario adjustments
+## Core Features
 
-The environmental layer exists primarily to demonstrate context-aware analytical modelling rather than purely static calculations.
+### GPX Route Processing
 
-## Scenario-Based Modelling
+The project parses GPX tracks into structured route representations including:
 
-The analytical workflow is intentionally scenario-driven.
+- route geometry and cumulative distances
+- elevation profiles and gradients
+- timestamps and elapsed durations
+- heading information
+- segment-level statistics
 
-Instead of producing a single opaque result, the project exposes how outputs change when route context, rider configuration, environmental conditions, or segmentation assumptions are modified.
+### Interactive Route Segmentation and 3D Visualisation
 
-This allows the repository to demonstrate:
+The browser-based GUI allows routes to be segmented interactively through breakpoint placement in both 2D and 3D views:
 
-- parameter sensitivity analysis
-- reproducible workflows
-- inspectable intermediate outputs
-- configurable analytical pipelines
+- draggable breakpoints in both the 2D elevation profile and the 3D route view
+- editable segment boundaries
+- cyclist paceline position by wheel number
+- optional motorcycle drafting intervals with an estimated gap in metres
+- synchronised 2D and 3D visualisation with live analytical updates
+- 3D Terrarium DEM terrain meshes with draped OSM, OpenTopoMap, or Esri Satellite imagery (or standalone shaded-relief DEM)
+- camera-centered free-look, ground-plane panning, and gradient/elevation/segment coloring
 
-## Validation Workflow
+The shared 3D rendering layer is implemented with Three.js (`tools/shared/gpx_3d_viewer.js`) backed by a local Python HTTP and cached tile proxy (`tools/_gui_common.py`), alongside a standalone PyVista desktop viewer (`tools/view_gpx_3d.py`).
 
-The repository includes a lightweight validation pipeline for testing estimate stability under varying assumptions.
+### Environmental Context Integration
 
-Scenarios generated through the GUI are serialised into structured JSON payloads and can subsequently be processed through standalone validation scripts.
+Weather samples can adjust wind by segment heading in the GUI and workflow API. The workflow also accepts a constant headwind or tailwind directly. Weather-derived adjustments depend on sample availability, segment timestamps, heading, and wind exposure assumptions:
 
-This enables:
+- wind direction and speed integration
+- route heading interaction and per-segment wind components
+- environmental scenario adjustments and manual reference weather overrides
 
-- repeatable analysis
-- deterministic workflow reproduction
-- automated sensitivity checks
-- separation of UI and analytical execution
+### Scenario-Based Modelling and Validation
 
----
+The analytical workflow is intentionally scenario-driven. Instead of producing a single opaque result, the project exposes how outputs change when route context, rider configuration, environmental conditions, or segmentation assumptions are modified. Scenarios generated through the GUI are serialised into structured JSON payloads to support parameter sensitivity analysis, deterministic reproduction, and separation of UI and analytical execution.
 
-# Architecture
+## Architecture
 
-The repository follows a modular package-oriented structure.
+The repository follows a modular package-oriented structure:
 
 ```text
 climbing_performance/
-  cli.py                standalone ride and climb estimates
   aslp.py               altitude-adjusted performance helpers
+  cli.py                standalone ride and climb estimates
   gpx.py                GPX parsing and route processing
+  gpx_compare.py        location-matched multi-ride comparison
   metrics.py            core analytical calculations
   models.py             structured rider, bike, and climb models
   route_hydration.py    GUI-ready route enrichment workflows
@@ -182,24 +122,36 @@ climbing_performance/
   workflow.py           scenario orchestration workflows
 
 tools/
-  open_segment_gui.py        local GUI server
-  segment_gui.html           interactive segmentation interface
-  sensitivity_validation.py  scenario validation utilities
+  _gui_common.py        shared local server and cached map/DEM tile proxy
+  open_segment_gui.py   local server launcher for the segment GUI
+  open_gpx_3d_exp.py    local server launcher for the standalone 3D GPX cropper
+  gpx_comp.py           local server launcher for the GPX comparison GUI
+  view_gpx_3d.py        standalone PyVista 3D GPX viewer and cropper
+  shared/               shared Three.js 3D viewer engine and dark theme CSS
+  segment_gui/          interactive 2D/3D route segmentation interface
+  gpx_3d_exp/           standalone Three.js 3D GPX viewer and cropper
+  gpx_compare_gui/      browser GPX comparison interface
 
 data/
-  bundled demonstration datasets
+  gpx/                  bundled and reference GPX routes
+  weather/              static reference weather data
+  cache/                local weather and active scenario cache
+
+docs/
+  roadmap.md            modeling TODOs and roadmap
+  motorcycle-drafting-fit.md  drafting curve-fit diagnostics and limits
 
 tests/
   package and workflow validation tests
 ```
 
-Engineering Considerations
+### Engineering Considerations
 
 Several implementation decisions were made specifically to demonstrate broader software engineering principles:
 
 - modular analytical architecture
 - separation of UI and calculation layers
-- reusable data models
+- reusable data models and shared 3D/tile infrastructure
 - structured workflow orchestration
 - reproducible state persistence
 - browser-to-Python integration
@@ -210,10 +162,6 @@ The project intentionally prioritises inspectability and workflow clarity over m
 
 ## Current Status
 
-This is an active independent technical project intended for experimentation, modelling exploration, and analytical system design.
-
-Future work may expand the environmental and terrain modelling capabilities further, including integration of DEM-based terrain analysis for estimating factors such as wind sheltering and exposure. Additional work may also include expanded visual rendering, route analysis, and analytical validation workflows.
+This is an active independent technical project intended for experimentation, modelling exploration, and analytical system design. See [the roadmap](docs/roadmap.md) for current modeling TODOs, terrain/wind sheltering plans, and road-surface rolling-resistance work.
 
 ## Licence
-
-See [LICENCE](LICENCE).
