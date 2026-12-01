@@ -375,11 +375,138 @@
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   host.appendChild(renderer.domElement);
 
-  const controls = new THREE.TrackballControls(camera, renderer.domElement);
-  controls.rotateSpeed = 2.6;
-  controls.zoomSpeed = 1.2;
-  controls.panSpeed = 0.9;
-  controls.dynamicDampingFactor = 0.12;
+  // Camera-centered free-look + horizontal X/Y pan + Z scroll controller
+  // Three.js is Y-up right-handed: +X = East, +Y = Up, -Z = North.
+  // yaw = 0 looks North (-Z); yaw = +pi/2 looks East (+X); pitch < 0 looks down.
+  const MAX_PITCH = (89 * Math.PI) / 180;
+  const LOOK_RAD_PER_PX = 0.0045;
+  const camState = {
+    pos: new THREE.Vector3(0, 1200, 1600),
+    yaw: 0,
+    pitch: -0.65,
+    sceneSpan: 1000,
+    focusY: 0,
+  };
+
+  function getForwardVec() {
+    const cp = Math.cos(camState.pitch);
+    return new THREE.Vector3(
+      Math.sin(camState.yaw) * cp,
+      Math.sin(camState.pitch),
+      -Math.cos(camState.yaw) * cp
+    );
+  }
+
+  function applyCameraState() {
+    const fwd = getForwardVec();
+    camera.position.copy(camState.pos);
+    camera.up.set(0, 1, 0);
+    camera.lookAt(
+      camState.pos.x + fwd.x,
+      camState.pos.y + fwd.y,
+      camState.pos.z + fwd.z
+    );
+  }
+
+  function setCameraLookAt(posVec, targetVec) {
+    camState.pos.copy(posVec);
+    const dir = targetVec.clone().sub(posVec);
+    const len = dir.length();
+    if (len > 1e-6) {
+      dir.divideScalar(len);
+      camState.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, Math.asin(Math.max(-1, Math.min(1, dir.y)))));
+      const horiz = Math.hypot(dir.x, dir.z);
+      if (horiz > 1e-6) {
+        camState.yaw = Math.atan2(dir.x, -dir.z);
+      }
+    }
+    applyCameraState();
+  }
+
+  const domEl = renderer.domElement;
+  let dragMode = null; // "pan" | "look"
+  let lastX = 0;
+  let lastY = 0;
+
+  domEl.addEventListener("contextmenu", (e) => e.preventDefault());
+  domEl.addEventListener("auxclick", (e) => {
+    if (e.button === 1) e.preventDefault();
+  });
+
+  domEl.addEventListener("mousedown", (e) => {
+    if (e.button === 0) {
+      dragMode = "pan";
+      lastX = e.clientX;
+      lastY = e.clientY;
+      domEl.style.cursor = "grabbing";
+    } else if (e.button === 1 || e.button === 2) {
+      e.preventDefault();
+      dragMode = "look";
+      lastX = e.clientX;
+      lastY = e.clientY;
+      domEl.style.cursor = "move";
+    }
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!dragMode) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    if (dx === 0 && dy === 0) return;
+
+    if (dragMode === "pan") {
+      // Horizontal movement in ground plane (East/North), altitude (Y) unchanged
+      const h = Math.max(domEl.clientHeight || 600, 1);
+      const refDist = Math.max(Math.abs(camState.pos.y - camState.focusY), camState.sceneSpan * 0.06, 20);
+      const metersPerPx = (2 * refDist * Math.tan(((camera.fov * Math.PI) / 180) * 0.5)) / h;
+      const cosY = Math.cos(camState.yaw);
+      const sinY = Math.sin(camState.yaw);
+      // Right = (cosY, 0, sinY), Horizontal forward = (sinY, 0, -cosY)
+      const moveRight = -dx * metersPerPx;
+      const moveFwd = dy * metersPerPx;
+      camState.pos.x += cosY * moveRight + sinY * moveFwd;
+      camState.pos.z += sinY * moveRight - cosY * moveFwd;
+      applyCameraState();
+    } else if (dragMode === "look") {
+      // Camera-centered viewing angle (yaw around World-Up, clamped pitch)
+      camState.yaw -= dx * LOOK_RAD_PER_PX;
+      camState.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, camState.pitch + dy * LOOK_RAD_PER_PX));
+      applyCameraState();
+    }
+  });
+
+  window.addEventListener("mouseup", () => {
+    if (!dragMode) return;
+    dragMode = null;
+    domEl.style.cursor = "";
+  });
+
+  domEl.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      // Some browsers map Shift+Wheel to deltaX instead of deltaY
+      const rawDelta =
+        e.shiftKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (rawDelta === 0) return;
+      const ticks = Math.max(-3, Math.min(3, rawDelta / 100));
+      const refDist = Math.max(Math.abs(camState.pos.y - camState.focusY), camState.sceneSpan * 0.03, 10);
+      const step = -ticks * refDist * 0.14;
+
+      if (e.shiftKey) {
+        // World Z (vertical altitude up/down in Three.js Y-up)
+        camState.pos.y += step;
+      } else {
+        // Camera-local Z (forward/backward along view ray)
+        const fwd = getForwardVec();
+        camState.pos.addScaledVector(fwd, step);
+      }
+      applyCameraState();
+    },
+    { passive: false }
+  );
 
   scene.add(new THREE.AmbientLight(0xffffff, 0.72));
   const dirLight = new THREE.DirectionalLight(0xffffff, 0.65);
@@ -682,30 +809,33 @@
   function setNorthUpOblique() {
     if (!currentENU) return;
     const span = Math.max(currentENU.spanX, currentENU.spanZ, currentENU.spanY, 100);
+    camState.sceneSpan = span;
+    camState.focusY = currentENU.spanY * 0.45;
     camera.near = Math.max(span * 0.001, 1.0);
     camera.far = Math.max(span * 25, 50000);
     camera.updateProjectionMatrix();
     const d = span * 1.65;
-    controls.target.set(0, currentENU.spanY * 0.45, 0);
-    camera.position.set(0, currentENU.spanY * 0.45 + d * 0.65, d * 0.85);
-    camera.up.set(0, 1, 0);
-    controls.update();
+    const target = new THREE.Vector3(0, camState.focusY, 0);
+    const pos = new THREE.Vector3(0, camState.focusY + d * 0.65, d * 0.85);
+    setCameraLookAt(pos, target);
   }
 
   function setTopDownNorth() {
     if (!currentENU) return;
     const span = Math.max(currentENU.spanX, currentENU.spanZ, currentENU.spanY, 100);
-    controls.target.set(0, currentENU.spanY * 0.45, 0);
-    camera.position.set(0, currentENU.spanY * 0.45 + span * 1.65, 0.001);
-    camera.up.set(0, 0, -1);
-    controls.update();
+    camState.sceneSpan = span;
+    camState.focusY = currentENU.spanY * 0.45;
+    camState.pos.set(0, camState.focusY + span * 1.65, 0);
+    camState.yaw = 0;
+    camState.pitch = -MAX_PITCH;
+    applyCameraState();
   }
 
   function flipView180() {
-    const rel = camera.position.clone().sub(controls.target);
-    camera.position.copy(controls.target).sub(rel);
-    camera.up.negate();
-    controls.update();
+    camState.pos.x = -camState.pos.x;
+    camState.pos.z = -camState.pos.z;
+    camState.yaw += Math.PI;
+    applyCameraState();
   }
 
   function exportCroppedGpx() {
@@ -858,7 +988,6 @@
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
-    controls.handleResize();
   }
   window.addEventListener("resize", resize);
   resize();
@@ -866,7 +995,6 @@
 
   function animate() {
     requestAnimationFrame(animate);
-    controls.update();
     renderer.render(scene, camera);
   }
   animate();

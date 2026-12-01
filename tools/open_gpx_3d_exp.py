@@ -36,6 +36,11 @@ class Gpx3dExpHandler(http.server.SimpleHTTPRequestHandler):
         self.initial_gpx = initial_gpx
         super().__init__(*args, directory=str(repo_root), **kwargs)
 
+    def end_headers(self) -> None:
+        if not self.path.startswith("/api/tiles/"):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
     def do_GET(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/initial-gpx" and self.initial_gpx is not None:

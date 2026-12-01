@@ -7,16 +7,16 @@ Usage:
     uv run --group dev python tools/view_gpx_3d.py "data/gpx/Alpe d'Huez.gpx" --basemap none
 
 Controls:
-    Left-drag          Turn & flip freely in 3D (unrestricted trackball)
-    Middle/Shift-drag  Pan
-    Scroll / Right-drag Zoom
+    Left-drag          Pan horizontally in X/Y (ground plane)
+    Middle/Right-drag  Look around (viewing angle centered on camera position)
+    Scroll             Move forward/backward along viewing ray (camera-local Z)
+    Shift+Scroll       Raise/lower camera altitude (world Z)
     Bottom slider      Drag green (start) and red (end) handles to crop
     M                  Toggle basemap visibility
     E                  Export the currently cropped segment as a .gpx file
-    N                  North-up oblique view
+    N / R              North-up oblique view (reset)
     T                  Top-down map view (North up)
     F                  Flip camera 180° around the route
-    R                  Reset view
     Q                  Close window
 """
 
@@ -63,6 +63,78 @@ RENDER_TYPES = ("ribbon", "curtain", "both")
 DEFAULT_COLOR_BY = "gradient"
 COLOR_MODES = ("gradient", "elev")
 DEFAULT_GRADE_STEP_M = 100.0
+MAX_PITCH_RAD = math.radians(89.0)
+LOOK_RAD_PER_PX = 0.0045
+
+
+class FreeLookCameraController:
+    """Camera-centered free-look + horizontal X/Y pan + Z scroll controller (ENU: +X East, +Y North, +Z Up)."""
+
+    def __init__(self, *, scene_span: float, focus_z: float) -> None:
+        self.pos = np.array([0.0, -scene_span, focus_z + scene_span], dtype=float)
+        self.yaw = 0.0  # 0 = North (+Y), +pi/2 = East (+X)
+        self.pitch = -0.65  # < 0 looks down toward terrain
+        self.scene_span = max(float(scene_span), 100.0)
+        self.focus_z = float(focus_z)
+
+    def forward(self) -> np.ndarray:
+        cp = math.cos(self.pitch)
+        return np.array(
+            [
+                math.sin(self.yaw) * cp,
+                math.cos(self.yaw) * cp,
+                math.sin(self.pitch),
+            ],
+            dtype=float,
+        )
+
+    def set_look_at(self, pos: tuple[float, float, float], target: tuple[float, float, float]) -> None:
+        self.pos = np.array(pos, dtype=float)
+        diff = np.array(target, dtype=float) - self.pos
+        dist = float(np.linalg.norm(diff))
+        if dist > 1e-6:
+            d = diff / dist
+            self.pitch = max(-MAX_PITCH_RAD, min(MAX_PITCH_RAD, math.asin(max(-1.0, min(1.0, float(d[2]))))))
+            horiz = math.hypot(float(d[0]), float(d[1]))
+            if horiz > 1e-6:
+                self.yaw = math.atan2(float(d[0]), float(d[1]))
+
+    def pan_xy(self, dx_px: float, dy_vtk_px: float, viewport_height: float, fov_deg: float = 30.0) -> None:
+        """Pan horizontally in X/Y (East/North), keeping world Z altitude unchanged."""
+        h = max(float(viewport_height), 1.0)
+        ref_dist = max(abs(float(self.pos[2]) - self.focus_z), self.scene_span * 0.06, 20.0)
+        meters_per_px = (2.0 * ref_dist * math.tan(math.radians(fov_deg) * 0.5)) / h
+        cos_y = math.cos(self.yaw)
+        sin_y = math.sin(self.yaw)
+        # VTK y increases upward: dragging down (dy_vtk < 0) pulls map toward user -> camera moves forward
+        move_right = -dx_px * meters_per_px
+        move_fwd = -dy_vtk_px * meters_per_px
+        self.pos[0] += cos_y * move_right + sin_y * move_fwd
+        self.pos[1] += -sin_y * move_right + cos_y * move_fwd
+
+    def look(self, dx_px: float, dy_vtk_px: float) -> None:
+        """Rotate viewing angle around the camera's own position (world-Up locked)."""
+        self.yaw -= dx_px * LOOK_RAD_PER_PX
+        self.pitch = max(-MAX_PITCH_RAD, min(MAX_PITCH_RAD, self.pitch - dy_vtk_px * LOOK_RAD_PER_PX))
+
+    def scroll(self, direction: float, *, shift: bool = False) -> None:
+        """Scroll wheel: camera-local Z (forward/back) or world Z altitude when Shift is held."""
+        ref_dist = max(abs(float(self.pos[2]) - self.focus_z), self.scene_span * 0.03, 10.0)
+        step = direction * ref_dist * 0.14
+        if shift:
+            self.pos[2] += step
+        else:
+            self.pos += self.forward() * step
+
+    def apply_to_plotter(self, plotter) -> None:
+        fwd = self.forward()
+        focal_dist = max(self.scene_span * 0.5, 50.0)
+        focal = self.pos + fwd * focal_dist
+        plotter.camera.position = tuple(float(v) for v in self.pos)
+        plotter.camera.focal_point = tuple(float(v) for v in focal)
+        plotter.camera.up = (0.0, 0.0, 1.0)
+        plotter.renderer.ResetCameraClippingRange()
+        plotter.render()
 
 
 @dataclass(frozen=True)
@@ -744,8 +816,8 @@ def build_plotter(
         f"{title_line}\n"
         f"Distance: {dist_km:.2f} km   •   Elev: {enu.min_elevation_m:.0f}–{enu.max_elevation_m:.0f} m "
         f"(Δ {elev_gain:.0f} m)   •   Z-scale: {z_scale:g}x   •   {basemap_note}\n"
-        "Drag: Turn & Flip 3D   •   Shift+Drag: Pan   •   Scroll: Zoom   •   "
-        "Keys: [M] Map  [N] North-up  [T] Top-down  [F] Flip 180°  [E] Export GPX  [R] Reset  [Q] Quit"
+        "L-Drag: Pan X/Y   •   Mid/R-Drag: Look (camera-centered)   •   Scroll: Forward/Back   •   Shift+Scroll: Altitude   •   "
+        "Keys: [M] Map  [N/R] North  [T] Top  [F] Flip  [E] Export  [Q] Quit"
     )
     plotter.add_text(
         summary_text,
@@ -816,31 +888,26 @@ def build_plotter(
     # Camera, map toggle & export helpers
     focus = (0.0, 0.0, 0.5 * span_z)
     cam_dist = scene_span * 2.15
+    cam_ctrl = FreeLookCameraController(scene_span=scene_span, focus_z=focus[2])
 
     def set_north_up_oblique() -> None:
-        plotter.camera_position = [
+        cam_ctrl.set_look_at(
             (0.0, -cam_dist * 0.85, focus[2] + cam_dist * 0.65),
             focus,
-            (0.0, 0.0, 1.0),
-        ]
-        plotter.render()
+        )
+        cam_ctrl.apply_to_plotter(plotter)
 
     def set_top_down_north() -> None:
-        plotter.camera_position = [
-            (0.0, 0.0, focus[2] + cam_dist * 1.35),
-            focus,
-            (0.0, 1.0, 0.0),
-        ]
-        plotter.render()
+        cam_ctrl.pos = np.array([0.0, 0.0, focus[2] + cam_dist * 1.35], dtype=float)
+        cam_ctrl.yaw = 0.0
+        cam_ctrl.pitch = -MAX_PITCH_RAD
+        cam_ctrl.apply_to_plotter(plotter)
 
     def flip_view_180() -> None:
-        pos = np.array(plotter.camera.position, dtype=float)
-        fp = np.array(plotter.camera.focal_point, dtype=float)
-        up = np.array(plotter.camera.up, dtype=float)
-        rel = pos - fp
-        plotter.camera.position = tuple(fp - rel)
-        plotter.camera.up = tuple(-up)
-        plotter.render()
+        cam_ctrl.pos[0] = -cam_ctrl.pos[0]
+        cam_ctrl.pos[1] = -cam_ctrl.pos[1]
+        cam_ctrl.yaw += math.pi
+        cam_ctrl.apply_to_plotter(plotter)
 
     def toggle_basemap() -> None:
         if basemap_actor is None:
@@ -863,11 +930,70 @@ def build_plotter(
         update_crop_status(f"Saved {saved_path.name} ({n_pts} pts)")
         plotter.render()
 
-    plotter.enable_trackball_style()
     set_north_up_oblique()
 
     if not off_screen:
+        import vtk
+
+        style = vtk.vtkInteractorStyleUser()
+        drag_state: dict[str, object] = {"mode": None, "last": (0, 0)}
+
+        def on_left_press(obj, _evt) -> None:
+            iren = plotter.iren.interactor
+            drag_state["mode"] = "pan"
+            drag_state["last"] = iren.GetEventPosition()
+
+        def on_look_press(obj, _evt) -> None:
+            iren = plotter.iren.interactor
+            drag_state["mode"] = "look"
+            drag_state["last"] = iren.GetEventPosition()
+
+        def on_release(obj, _evt) -> None:
+            drag_state["mode"] = None
+
+        def on_mouse_move(obj, _evt) -> None:
+            mode = drag_state["mode"]
+            if mode is None:
+                return
+            iren = plotter.iren.interactor
+            x, y = iren.GetEventPosition()
+            lx, ly = drag_state["last"]
+            drag_state["last"] = (x, y)
+            dx = float(x - lx)
+            dy = float(y - ly)
+            if dx == 0.0 and dy == 0.0:
+                return
+            if mode == "pan":
+                _, win_h = plotter.window_size
+                fov = float(plotter.camera.view_angle)
+                cam_ctrl.pan_xy(dx, dy, win_h, fov_deg=fov)
+            elif mode == "look":
+                cam_ctrl.look(dx, dy)
+            cam_ctrl.apply_to_plotter(plotter)
+
+        def on_wheel_forward(obj, _evt) -> None:
+            shift = bool(plotter.iren.interactor.GetShiftKey())
+            cam_ctrl.scroll(1.0, shift=shift)
+            cam_ctrl.apply_to_plotter(plotter)
+
+        def on_wheel_backward(obj, _evt) -> None:
+            shift = bool(plotter.iren.interactor.GetShiftKey())
+            cam_ctrl.scroll(-1.0, shift=shift)
+            cam_ctrl.apply_to_plotter(plotter)
+
+        style.AddObserver("LeftButtonPressEvent", on_left_press)
+        style.AddObserver("LeftButtonReleaseEvent", on_release)
+        style.AddObserver("MiddleButtonPressEvent", on_look_press)
+        style.AddObserver("MiddleButtonReleaseEvent", on_release)
+        style.AddObserver("RightButtonPressEvent", on_look_press)
+        style.AddObserver("RightButtonReleaseEvent", on_release)
+        style.AddObserver("MouseMoveEvent", on_mouse_move)
+        style.AddObserver("MouseWheelForwardEvent", on_wheel_forward)
+        style.AddObserver("MouseWheelBackwardEvent", on_wheel_backward)
+        plotter.iren.interactor.SetInteractorStyle(style)
+
         plotter.add_key_event("n", set_north_up_oblique)
+        plotter.add_key_event("r", set_north_up_oblique)
         plotter.add_key_event("t", set_top_down_north)
         plotter.add_key_event("f", flip_view_180)
         plotter.add_key_event("m", toggle_basemap)
