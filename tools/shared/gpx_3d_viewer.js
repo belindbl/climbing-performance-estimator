@@ -306,16 +306,84 @@
     return best;
   }
 
-  function makeTextSprite(text, color, fontSize) {
+  function computeBoundingCircleXZ(xs, zs) {
+    const n = xs ? xs.length : 0;
+    if (n === 0) return { cx: 0, cz: 0, radius: 50 };
+    if (n === 1) return { cx: xs[0], cz: zs[0], radius: 50 };
+
+    const pts = new Array(n);
+    for (let i = 0; i < n; i++) pts[i] = [xs[i], zs[i]];
+
+    function distSq(ax, az, bx, bz) {
+      const dx = ax - bx;
+      const dz = az - bz;
+      return dx * dx + dz * dz;
+    }
+
+    function circle2(a, b) {
+      return {
+        cx: 0.5 * (a[0] + b[0]),
+        cz: 0.5 * (a[1] + b[1]),
+        r2: 0.25 * distSq(a[0], a[1], b[0], b[1]),
+      };
+    }
+
+    function circle3(a, b, c) {
+      const ax = a[0], az = a[1];
+      const bx = b[0], bz = b[1];
+      const cx = c[0], cz = c[1];
+      const d = 2 * (ax * (bz - cz) + bx * (cz - az) + cx * (az - bz));
+      if (Math.abs(d) < 1e-9) return null;
+      const a2 = ax * ax + az * az;
+      const b2 = bx * bx + bz * bz;
+      const c2 = cx * cx + cz * cz;
+      const ux = (a2 * (bz - cz) + b2 * (cz - az) + c2 * (az - bz)) / d;
+      const uz = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+      return { cx: ux, cz: uz, r2: distSq(ux, uz, ax, az) };
+    }
+
+    let c = { cx: pts[0][0], cz: pts[0][1], r2: 0 };
+    const eps = 1e-6;
+    for (let i = 1; i < n; i++) {
+      const p = pts[i];
+      if (distSq(p[0], p[1], c.cx, c.cz) <= c.r2 + eps) continue;
+      c = { cx: p[0], cz: p[1], r2: 0 };
+      for (let j = 0; j < i; j++) {
+        const q = pts[j];
+        if (distSq(q[0], q[1], c.cx, c.cz) <= c.r2 + eps) continue;
+        c = circle2(p, q);
+        for (let k = 0; k < j; k++) {
+          const r = pts[k];
+          if (distSq(r[0], r[1], c.cx, c.cz) <= c.r2 + eps) continue;
+          const c3 = circle3(p, q, r);
+          if (c3) c = c3;
+        }
+      }
+    }
+    return { cx: c.cx, cz: c.cz, radius: Math.max(Math.sqrt(c.r2), 10) };
+  }
+
+  function makeRiderLabelSprite(text, color) {
     const canvas = document.createElement("canvas");
-    canvas.width = 128;
-    canvas.height = 128;
+    canvas.width = 256;
+    canvas.height = 64;
     const ctx = canvas.getContext("2d");
-    ctx.font = `600 ${fontSize || 40}px Inter, system-ui, sans-serif`;
-    ctx.fillStyle = color || "#8b949e";
+    ctx.font = "600 26px Inter, system-ui, sans-serif";
+    const metrics = ctx.measureText(text);
+    const padX = 14;
+    const boxW = Math.min(248, Math.max(64, metrics.width + padX * 2));
+    const boxX = (256 - boxW) * 0.5;
+    ctx.fillStyle = "rgba(15, 20, 25, 0.88)";
+    ctx.strokeStyle = color || "#5f96ff";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.rect(boxX, 10, boxW, 44);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#edf2f7";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(text, 64, 64);
+    ctx.fillText(text, 128, 33, boxW - 12);
     const tex = new THREE.CanvasTexture(canvas);
     const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
     return new THREE.Sprite(mat);
@@ -486,7 +554,15 @@
       this.compassGroup = new THREE.Group();
       this.routeGroup = new THREE.Group();
       this.overlayGroup = new THREE.Group();
-      this.scene.add(this.basemapGroup, this.compassGroup, this.routeGroup, this.overlayGroup);
+      this.riderMarkersGroup = new THREE.Group();
+      this._riderMarkerPool = new Map();
+      this.scene.add(
+        this.basemapGroup,
+        this.compassGroup,
+        this.routeGroup,
+        this.overlayGroup,
+        this.riderMarkersGroup
+      );
 
       this._onResize = () => this.resize();
       window.addEventListener("resize", this._onResize);
@@ -851,9 +927,105 @@
 
     toggleBasemap() {
       this.basemapGroup.visible = !this.basemapGroup.visible;
+      this._syncBoundingCircleVisibility();
       this._updateAttribution();
       this.onStatus(`Basemap ${this.basemapGroup.visible ? "shown" : "hidden"}`);
       return this.basemapGroup.visible;
+    }
+
+    _syncBoundingCircleVisibility() {
+      const hasBasemap =
+        this.options.basemap !== "none" &&
+        this.basemapGroup.visible &&
+        this.basemapGroup.children.length > 0;
+      this.compassGroup.visible = !hasBasemap;
+    }
+
+    projectLatLonToWorld(lat, lon, fallbackEleM = null) {
+      if (!this.enu) return null;
+      const zScale = Math.max(0.1, Number(this.options.zScale) || 1);
+      const x = (((lon - this.enu.centerLon) * Math.PI) / 180) * EARTH_RADIUS_M * this.enu.cosLat;
+      const z = -(((lat - this.enu.centerLat) * Math.PI) / 180) * EARTH_RADIUS_M;
+      let y = 0;
+      if (this._terrainMeshActive && this._demCache) {
+        const demEle = sampleDemBilinear(this._demCache, lat, lon);
+        if (Number.isFinite(demEle)) {
+          y = (demEle + this._demActiveOffsetM - this.enu.minEle) * zScale + TRAIL_TERRAIN_LIFT_M;
+        }
+      } else if (fallbackEleM !== null && Number.isFinite(fallbackEleM)) {
+        y = (fallbackEleM - this.enu.minEle) * zScale;
+      }
+      return new THREE.Vector3(x, y, z);
+    }
+
+    setRiderMarkers(markers) {
+      if (!this.enu || !Array.isArray(markers) || markers.length === 0) {
+        this.riderMarkersGroup.visible = false;
+        return;
+      }
+      this.riderMarkersGroup.visible = true;
+      const seen = new Set();
+
+      for (const m of markers) {
+        const id = String(m.id);
+        seen.add(id);
+        let entry = this._riderMarkerPool.get(id);
+        const pos =
+          m.lat !== undefined && m.lon !== undefined
+            ? this.projectLatLonToWorld(m.lat, m.lon, m.ele)
+            : this.pointAtDistance(m.distanceM || 0);
+        if (!pos) continue;
+
+        if (!entry) {
+          const sphere = new THREE.Mesh(
+            new THREE.SphereGeometry(1, 18, 16),
+            new THREE.MeshStandardMaterial({
+              color: m.color || "#5f96ff",
+              emissive: m.color || "#5f96ff",
+              emissiveIntensity: 0.25,
+            })
+          );
+          const label = makeRiderLabelSprite(m.label || id, m.color || "#5f96ff");
+          this.riderMarkersGroup.add(sphere, label);
+          entry = {
+            sphere,
+            label,
+            basePos: pos.clone(),
+            isReference: Boolean(m.isReference),
+            lastLabel: m.label || id,
+            lastColor: m.color || "#5f96ff",
+          };
+          this._riderMarkerPool.set(id, entry);
+        } else if (entry.lastLabel !== (m.label || id) || entry.lastColor !== (m.color || "#5f96ff")) {
+          entry.sphere.material.color.set(m.color || "#5f96ff");
+          entry.sphere.material.emissive.set(m.color || "#5f96ff");
+          this.riderMarkersGroup.remove(entry.label);
+          if (entry.label.material.map) entry.label.material.map.dispose();
+          entry.label.material.dispose();
+          entry.label = makeRiderLabelSprite(m.label || id, m.color || "#5f96ff");
+          this.riderMarkersGroup.add(entry.label);
+          entry.lastLabel = m.label || id;
+          entry.lastColor = m.color || "#5f96ff";
+        }
+
+        entry.basePos.copy(pos);
+        entry.isReference = Boolean(m.isReference);
+        entry.sphere.visible = m.visible !== false;
+        entry.label.visible = m.visible !== false;
+      }
+
+      for (const [id, entry] of this._riderMarkerPool.entries()) {
+        if (!seen.has(id)) {
+          entry.sphere.visible = false;
+          entry.label.visible = false;
+        }
+      }
+      this._updateScreenScaledMarkers();
+    }
+
+    clearRiderMarkers() {
+      disposeGroup(this.riderMarkersGroup);
+      this._riderMarkerPool.clear();
     }
 
     resize() {
@@ -886,6 +1058,8 @@
       disposeGroup(this.compassGroup);
       disposeGroup(this.routeGroup);
       disposeGroup(this.overlayGroup);
+      disposeGroup(this.riderMarkersGroup);
+      this._riderMarkerPool.clear();
       if (this.renderer) {
         this.renderer.dispose();
         if (this.renderer.domElement && this.renderer.domElement.parentNode) {
@@ -894,9 +1068,63 @@
       }
     }
 
+    _worldRadiusForPixels(worldPos, targetPx, maxRadiusOverride) {
+      if (!this.camera || !worldPos) return 1;
+      const h = Math.max(1, (this.container && this.container.clientHeight) || 460);
+      const dist = this.camera.position.distanceTo(worldPos);
+      const tanHalfFov = Math.tan(((this.camera.fov || 45) * Math.PI) / 360);
+      const worldR = dist * tanHalfFov * ((2 * targetPx) / h);
+      const maxR =
+        typeof maxRadiusOverride === "number"
+          ? maxRadiusOverride
+          : Math.max(this.getSceneSpan() * 0.025, 40);
+      return Math.max(0.35, Math.min(maxR, worldR));
+    }
+
+    _updateScreenScaledMarkers() {
+      if (!this.camera) return;
+
+      if (this.overlayGroup && this.overlayGroup.children.length > 0) {
+        for (const obj of this.overlayGroup.children) {
+          const px = obj.userData && obj.userData.screenRadiusPx;
+          if (typeof px === "number" && px > 0) {
+            obj.scale.setScalar(this._worldRadiusForPixels(obj.position, px));
+          }
+        }
+      }
+
+      if (this.routeGroup && this.routeGroup.children.length > 0) {
+        for (const obj of this.routeGroup.children) {
+          const px = obj.userData && obj.userData.screenRadiusPx;
+          if (typeof px === "number" && px > 0) {
+            obj.scale.setScalar(this._worldRadiusForPixels(obj.position, px));
+          }
+        }
+      }
+
+      if (this.riderMarkersGroup && this.riderMarkersGroup.visible && this._riderMarkerPool.size > 0) {
+        const labelMaxHalfW = Math.max(this.getSceneSpan() * 0.22, 320);
+        for (const entry of this._riderMarkerPool.values()) {
+          if (!entry.sphere.visible || !entry.basePos) continue;
+          const r = this._worldRadiusForPixels(entry.basePos, entry.isReference ? 9.5 : 8.0);
+          const labelW = this._worldRadiusForPixels(entry.basePos, 84, labelMaxHalfW) * 2;
+          const labelH = labelW * 0.25;
+          entry.sphere.scale.setScalar(r);
+          entry.sphere.position.set(entry.basePos.x, entry.basePos.y + r * 0.6, entry.basePos.z);
+          entry.label.scale.set(labelW, labelH, 1);
+          entry.label.position.set(
+            entry.basePos.x,
+            entry.basePos.y + r * 1.7 + labelH * 0.5,
+            entry.basePos.z
+          );
+        }
+      }
+    }
+
     _animate() {
       if (this._disposed) return;
       this.animationFrame = requestAnimationFrame(() => this._animate());
+      this._updateScreenScaledMarkers();
       this.renderer.render(this.scene, this.camera);
     }
 
@@ -951,31 +1179,18 @@
     _rebuildCompass() {
       disposeGroup(this.compassGroup);
       if (!this.enu) return;
-      const horizSpan = Math.max(this.enu.spanX, this.enu.spanZ, 100);
-      const radius = horizSpan * 0.62;
+      const { cx, cz, radius } = computeBoundingCircleXZ(this.enu.xs, this.enu.zs);
+      const ringRadius = radius * 1.02;
       const ringPts = [];
-      const segs = 96;
+      const segs = 128;
       for (let i = 0; i <= segs; i++) {
         const a = (i / segs) * Math.PI * 2;
-        ringPts.push(new THREE.Vector3(Math.cos(a) * radius, 0.2, Math.sin(a) * radius));
+        ringPts.push(new THREE.Vector3(cx + Math.cos(a) * ringRadius, 0.2, cz + Math.sin(a) * ringRadius));
       }
       const ringGeom = new THREE.BufferGeometry().setFromPoints(ringPts);
-      const ringMat = new THREE.LineBasicMaterial({ color: 0x6e7681, transparent: true, opacity: 0.28 });
+      const ringMat = new THREE.LineBasicMaterial({ color: 0x6e7681, transparent: true, opacity: 0.32 });
       this.compassGroup.add(new THREE.Line(ringGeom, ringMat));
-
-      const labelScale = Math.max(horizSpan * 0.045, 25);
-      const cardinals = [
-        { label: "N", x: 0, z: -radius * 1.06, color: "#d97373", size: 46 },
-        { label: "E", x: radius * 1.06, z: 0, color: "#6e7681", size: 34 },
-        { label: "S", x: 0, z: radius * 1.06, color: "#6e7681", size: 34 },
-        { label: "W", x: -radius * 1.06, z: 0, color: "#6e7681", size: 34 },
-      ];
-      for (const c of cardinals) {
-        const sprite = makeTextSprite(c.label, c.color, c.size);
-        sprite.position.set(c.x, 1, c.z);
-        sprite.scale.set(labelScale, labelScale, 1);
-        this.compassGroup.add(sprite);
-      }
+      this._syncBoundingCircleVisibility();
     }
 
     async _fetchStitchedTiles(provider, minLat, maxLat, minLon, maxLon, maxZoom) {
@@ -1076,6 +1291,7 @@
       const provider = this.options.basemap;
       const meta = BASEMAP_META[provider];
       if (!meta) {
+        this._syncBoundingCircleVisibility();
         this._rebuildRouteGeometry();
         this._rebuildOverlay();
         return;
@@ -1187,6 +1403,7 @@
       }
 
       // Re-project trail and overlays onto DEM surface (or back to GPX heights when flat)
+      this._syncBoundingCircleVisibility();
       this._rebuildRouteGeometry();
       this._rebuildOverlay();
     }
@@ -1289,7 +1506,7 @@
           vertexColors: true,
           side: THREE.DoubleSide,
           transparent: showRibbon,
-          opacity: showRibbon ? 0.72 : 1.0,
+          opacity: showRibbon ? 1.0 : 1.0,
         });
         this.routeGroup.add(new THREE.Mesh(geom, mat));
       }
@@ -1307,18 +1524,21 @@
       }
 
       if (this.options.showStartEndMarkers) {
-        const r = Math.max(this.getSceneSpan() * 0.0085, 4.5);
+        const markerGeom = new THREE.SphereGeometry(1, 16, 12);
         const startMesh = new THREE.Mesh(
-          new THREE.SphereGeometry(r, 16, 12),
+          markerGeom,
           new THREE.MeshLambertMaterial({ color: 0x2ea043 })
         );
         startMesh.position.copy(pts[0]);
+        startMesh.userData.screenRadiusPx = 7.0;
         const endMesh = new THREE.Mesh(
-          new THREE.SphereGeometry(r, 16, 12),
+          markerGeom,
           new THREE.MeshLambertMaterial({ color: 0xf85149 })
         );
         endMesh.position.copy(pts[pts.length - 1]);
+        endMesh.userData.screenRadiusPx = 7.0;
         this.routeGroup.add(startMesh, endMesh);
+        this._updateScreenScaledMarkers();
       }
     }
 
@@ -1326,6 +1546,7 @@
       disposeGroup(this.overlayGroup);
       if (!this.enu || typeof this.options.overlayBuilder !== "function") return;
       this.options.overlayBuilder(this.overlayGroup, this);
+      this._updateScreenScaledMarkers();
     }
   }
 

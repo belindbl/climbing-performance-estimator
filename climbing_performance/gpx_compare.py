@@ -29,7 +29,8 @@ DEFAULT_CDA_M2 = 0.33
 DEFAULT_CRR = 0.004
 SYNC_MODE_DISTANCE = "distance"
 SYNC_MODE_LOCATION = "location"
-SYNC_MODES = {SYNC_MODE_DISTANCE, SYNC_MODE_LOCATION}
+SYNC_MODE_TEMPORAL = "temporal"
+SYNC_MODES = {SYNC_MODE_DISTANCE, SYNC_MODE_LOCATION, SYNC_MODE_TEMPORAL}
 
 
 @dataclass(frozen=True)
@@ -150,6 +151,9 @@ def comparison_load_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 "name": track.name,
                 "rider_mass_kg": track.rider_mass_kg,
                 "color": track.color,
+                "has_timestamps": (
+                    track.route.start_time is not None and track.route.end_time is not None
+                ),
                 "route": route_payload(track.route, fallback_name=track.name),
                 "weather_sample": (
                     _route_weather_payload(track.route) if fetch_weather else None

@@ -18,9 +18,13 @@
         <div class="toolbar-actions">
           <button class="primary" id="addBreakpoint">Add Breakpoint</button>
           <button id="reset3dView">Reset View</button>
-          <label class="file-button">
+          <label class="file-button" title="Replace loaded route(s) with one or more GPX files">
             <span>Upload GPX</span>
-            <input id="gpxFile" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml">
+            <input id="gpxFile" type="file" multiple accept=".gpx,application/gpx+xml,application/xml,text/xml">
+          </label>
+          <label class="file-button" title="Add one or more GPX files to compare simultaneously">
+            <span>Add GPX</span>
+            <input id="addGpxFile" type="file" multiple accept=".gpx,application/gpx+xml,application/xml,text/xml">
           </label>
         </div>
       </div>
@@ -92,12 +96,71 @@
           <div class="gpx3d-map-attribution hidden" id="route3dAttribution" aria-live="polite"></div>
         </div>
       </div>
+      <div class="playback-bar" id="playbackBar">
+        <button id="btnPlayPause" class="primary" title="Play / Pause comparison (Space)">Play</button>
+        <div class="route3d-control-group">
+          <label>Speed
+            <select id="playbackSpeed" autocomplete="off">
+              <option value="1">1x</option>
+              <option value="2">2x</option>
+              <option value="4" selected>4x</option>
+              <option value="8">8x</option>
+              <option value="16">16x</option>
+            </select>
+          </label>
+          <label>Sync
+            <select id="syncMode" autocomplete="off">
+              <option value="spatial" selected>Spatial (Start Loc)</option>
+              <option value="temporal">Temporal (Clock)</option>
+            </select>
+          </label>
+          <label id="syncOriginWrap">Origin
+            <select id="syncOrigin" autocomplete="off">
+              <option value="common" selected>Common Start</option>
+            </select>
+          </label>
+          <label>Scrub
+            <select id="scrubMode" autocomplete="off">
+              <option value="time" selected>Time</option>
+              <option value="location">Location</option>
+            </select>
+          </label>
+        </div>
+        <div class="playback-scrubber-wrap">
+          <input id="playbackScrubber" type="range" min="0" max="1000" step="1" value="0" aria-label="Playback time or location scrubber">
+          <span class="playback-readout" id="playbackReadout">0:00 / 0.00 km</span>
+        </div>
+        <div class="playback-gaps" id="playbackGaps"></div>
+      </div>
       <div class="stats">
         <div class="stat" title="Assumption sensitivity range (RSS): ±1.0 kg rider, ±0.3 kg bike, ±0.03 m² CdA, ±0.0005 Crr (plus moto drafting span when active)"><span>W/kg</span><strong id="wkg">--</strong></div>
         <div class="stat" title="Assumption sensitivity range (RSS): ±1.0 kg rider, ±0.3 kg bike, ±0.03 m² CdA, ±0.0005 Crr (plus moto drafting span when active)"><span>Estimated power</span><strong id="power">--</strong></div>
         <div class="stat" title="Assumption sensitivity range: ±0.03 m² CdA (plus moto drafting span when active)"><span>Aero Power</span><strong id="aero">--</strong></div>
         <div class="stat"><span>Gradient</span><strong id="gradient">--</strong></div>
       </div>
+      <section class="comparison-section hidden" id="comparisonSection">
+        <div class="comparison-header">
+          <h2 id="comparisonTitle">Multi-GPX Comparison (60 kg Standardised)</h2>
+          <span class="subtle" id="comparisonNote"></span>
+        </div>
+        <div class="comparison-table-wrap">
+          <table class="comparison-table">
+            <thead>
+              <tr>
+                <th>Section</th>
+                <th>Rider</th>
+                <th>Time</th>
+                <th>Gap vs Ref</th>
+                <th>60 kg W/kg</th>
+                <th>aSLP 60 kg</th>
+                <th>VAM</th>
+                <th>Speed</th>
+              </tr>
+            </thead>
+            <tbody id="comparisonTableBody"></tbody>
+          </table>
+        </div>
+      </section>
       <details class="advanced" open>
         <summary>Advanced</summary>
         <div class="advanced-grid">
@@ -123,6 +186,13 @@
     </section>
 
     <aside class="sidebar">
+      <div class="tracks-panel hidden" id="tracksSection">
+        <div class="sidebar-section">
+          <h2>Compared Tracks</h2>
+          <div class="subtle">Select the reference rider. All comparison metrics use a standardised 60 kg rider.</div>
+        </div>
+        <div class="track-list" id="trackList"></div>
+      </div>
       <div class="sidebar-section">
         <h2>Assumptions</h2>
       </div>
@@ -131,7 +201,7 @@
         <label>Bike weight (kg)<input id="bikeMass" type="number" min="1" step="0.1" value="8"></label>
         <label>CdA (m2)<input id="cda" type="number" min="0" step="0.01" value="0.33"></label>
         <label>Crr<input id="crr" type="number" min="0" step="0.0005" value="0.004"></label>
-        <label>Mean moto gap fallback (m)<input id="motoGapFallback" type="number" min="0.1" step="0.1" value=""></label>
+        <label title="Default motorcycle gap applied to Solo and 1st wheel segments without an explicit gap (leave blank for no moto)">Mean moto gap fallback (m)<input id="motoGapFallback" type="number" min="0.1" step="0.1" value="" placeholder="none"></label>
         <label>Reference temp (°C)<input id="temperature" type="number" step="0.1" value=""></label>
         <label>Surface pressure (hPa)<input id="pressure" type="number" min="1" step="0.1" value=""></label>
         <label>Relative humidity (%)<input id="humidity" type="number" min="0" max="100" step="1" value=""></label>
@@ -141,7 +211,7 @@
       </div>
       <div class="sidebar-section">
         <h2>Segments</h2>
-        <div class="subtle">Choose the rider's wheel position for cyclist pacelines, or enter motorcycle gaps by interval. The mean gap is used for moto intervals without a specific distance. Wheel factors use a four-rider uphill study and are approximate outside its tested conditions.</div>
+        <div class="subtle">Choose rider position (Solo or 1st–4th wheel). For Solo and 1st wheel, optionally enter a Moto gap (m) to combine a motorcycle wake ahead with the rider's position (leave blank for no moto). Wheel factors use a four-rider uphill study and are approximate outside its tested conditions.</div>
       </div>
       <div class="segment-list" id="segmentList"></div>
       <div class="segment-breakdown" id="segmentBreakdown"></div>
@@ -151,5 +221,6 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="/tools/shared/gpx_3d_viewer.js"></script>
   <script src="segment_gui.js"></script>
+  <script src="segment_compare.js"></script>
 </body>
 </html>

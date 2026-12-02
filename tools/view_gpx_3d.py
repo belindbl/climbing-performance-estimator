@@ -391,7 +391,61 @@ def _build_curtain_mesh(
     return mesh
 
 
-def _build_compass_ring(center_xy: tuple[float, float], radius: float, segments: int = 96):
+def _compute_bounding_circle_xy(xs: np.ndarray, ys: np.ndarray) -> tuple[tuple[float, float], float]:
+    """Compute the exact 2D minimum enclosing circle around (xs, ys)."""
+    n = len(xs)
+    if n == 0:
+        return (0.0, 0.0), 50.0
+    if n == 1:
+        return (float(xs[0]), float(ys[0])), 50.0
+
+    pts = [(float(xs[i]), float(ys[i])) for i in range(n)]
+
+    def dist_sq(ax: float, ay: float, bx: float, by: float) -> float:
+        return (ax - bx) ** 2 + (ay - by) ** 2
+
+    def circle2(a: tuple[float, float], b: tuple[float, float]) -> tuple[float, float, float]:
+        return 0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.25 * dist_sq(a[0], a[1], b[0], b[1])
+
+    def circle3(
+        a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]
+    ) -> tuple[float, float, float] | None:
+        ax, ay = a
+        bx, by = b
+        cx, cy = c
+        d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+        if abs(d) < 1e-9:
+            return None
+        a2 = ax * ax + ay * ay
+        b2 = bx * bx + by * by
+        c2 = cx * cx + cy * cy
+        ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
+        uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+        return ux, uy, dist_sq(ux, uy, ax, ay)
+
+    cx, cy, r2 = pts[0][0], pts[0][1], 0.0
+    eps = 1e-6
+    for i in range(1, n):
+        p = pts[i]
+        if dist_sq(p[0], p[1], cx, cy) <= r2 + eps:
+            continue
+        cx, cy, r2 = p[0], p[1], 0.0
+        for j in range(i):
+            q = pts[j]
+            if dist_sq(q[0], q[1], cx, cy) <= r2 + eps:
+                continue
+            cx, cy, r2 = circle2(p, q)
+            for k in range(j):
+                r = pts[k]
+                if dist_sq(r[0], r[1], cx, cy) <= r2 + eps:
+                    continue
+                c3 = circle3(p, q, r)
+                if c3 is not None:
+                    cx, cy, r2 = c3
+    return (cx, cy), max(math.sqrt(r2), 10.0)
+
+
+def _build_compass_ring(center_xy: tuple[float, float], radius: float, segments: int = 128):
     import pyvista as pv
 
     angles = np.linspace(0.0, 2.0 * math.pi, segments, endpoint=False)
@@ -903,39 +957,12 @@ def build_plotter(
 
     render_segment(segment_state["start_km"], segment_state["end_km"], first_draw=True)
 
-    # Subtle compass ring and cardinal labels on the ground plane
-    compass_radius = horiz_span * 0.62
-    compass_ring = _build_compass_ring((0.0, 0.0), compass_radius)
-    plotter.add_mesh(compass_ring, color="#6e7681", line_width=1.0, opacity=0.25)
-
-    north_label_pt = np.array([[0.0, compass_radius * 1.06, 0.0]])
-    plotter.add_point_labels(
-        north_label_pt,
-        ["N"],
-        font_size=13,
-        bold=False,
-        text_color="#d97373",
-        shape=None,
-        point_size=0,
-        always_visible=True,
-    )
-
-    other_cardinals = np.array(
-        [
-            [compass_radius * 1.06, 0.0, 0.0],
-            [0.0, -compass_radius * 1.06, 0.0],
-            [-compass_radius * 1.06, 0.0, 0.0],
-        ]
-    )
-    plotter.add_point_labels(
-        other_cardinals,
-        ["E", "S", "W"],
-        font_size=10,
-        text_color="#6e7681",
-        shape=None,
-        point_size=0,
-        always_visible=True,
-    )
+    # Exact bounding circle around the GPX route (hidden whenever any basemap/terrain is visible)
+    circle_center, circle_radius = _compute_bounding_circle_xy(enu.east_m, enu.north_m)
+    compass_ring = _build_compass_ring(circle_center, circle_radius * 1.02)
+    ring_actor = plotter.add_mesh(compass_ring, color="#6e7681", line_width=1.0, opacity=0.30)
+    if basemap_actor is not None:
+        ring_actor.SetVisibility(False)
 
     # Info & controls HUD at the top
     dist_km = route.distance_m / 1000.0
@@ -1041,7 +1068,9 @@ def build_plotter(
     def toggle_basemap() -> None:
         if basemap_actor is None:
             return
-        basemap_actor.SetVisibility(not basemap_actor.GetVisibility())
+        new_vis = not basemap_actor.GetVisibility()
+        basemap_actor.SetVisibility(new_vis)
+        ring_actor.SetVisibility(not new_vis)
         plotter.render()
 
     def handle_export() -> None:

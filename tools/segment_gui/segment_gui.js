@@ -5,13 +5,16 @@ const MOTORCYCLE_DRAFT_WT_CURVE = [2.1745437926, 3.2660664407, 0.8507335111];
 const MOTORCYCLE_DRAFT_CFD_RANS_CURVE = [0.8800914837, 1.2627075666, 0.4260714646];
 
 const protectionTypes = {
-  moto: { label: "Motorcycle draft", aeroMultiplier: 1.0, color: "#4f8f72" },
+  solo: { label: "Solo", aeroMultiplier: 1.0, color: "#b85d4d" },
   wheel1: { label: "1st wheel", aeroMultiplier: 0.96, color: "#d1a23b" },
   wheel2: { label: "2nd wheel", aeroMultiplier: 0.53, color: "#7a9152" },
   wheel3: { label: "3rd wheel", aeroMultiplier: 0.47, color: "#3d7fa3" },
-  wheel4: { label: "4th wheel", aeroMultiplier: 0.44, color: "#566b8e" },
-  solo: { label: "Solo", aeroMultiplier: 1.0, color: "#b85d4d" }
+  wheel4: { label: "4th wheel", aeroMultiplier: 0.44, color: "#566b8e" }
 };
+
+function supportsMotoDraft(type) {
+  return type === "solo" || type === "wheel1";
+}
 
 const state = {
   route: null,
@@ -109,7 +112,11 @@ init();
 async function init() {
   wireEvents();
   try {
-    loadRoute(await hydrateRoute({ route_id: "la-redoute" }));
+    const hydrated = await hydrateRoute({ route_id: "la-redoute" });
+    loadRoute(hydrated);
+    if (window.SegmentCompare) {
+      window.SegmentCompare.setInitialTrack(hydrated);
+    }
     render();
   } catch (error) {
     showError(error.message);
@@ -132,12 +139,16 @@ function wireEvents() {
     .forEach(input => input.addEventListener("input", render));
 
   els.gpxFile.addEventListener("change", async () => {
-    const file = els.gpxFile.files[0];
-    if (!file) return;
+    const files = [...els.gpxFile.files];
+    if (!files.length) return;
 
     try {
-      loadRoute(await hydrateRoute({ gpx_text: await file.text(), file_name: file.name }));
-      render();
+      if (window.SegmentCompare) {
+        await window.SegmentCompare.loadFiles(files, { append: false });
+      } else {
+        loadRoute(await hydrateRoute({ gpx_text: await files[0].text(), file_name: files[0].name }));
+        render();
+      }
     } catch (error) {
       showError(error.message);
     } finally {
@@ -414,6 +425,9 @@ function render() {
   renderSegmentList();
   renderResults();
   updateInteractionState();
+  if (window.SegmentCompare) {
+    window.SegmentCompare.onAfterRender();
+  }
 }
 
 function renderActiveView() {
@@ -522,6 +536,20 @@ function renderChart() {
   addText(ns, 10, pad.top + 4, `${route.maxElevationM.toFixed(0)} m`);
   addText(ns, 10, height - pad.bottom, `${route.minElevationM.toFixed(0)} m`);
 
+  state.chartMeta = {
+    pad,
+    plotW,
+    plotH,
+    minEle: route.minElevationM,
+    maxEle: route.maxElevationM,
+    distanceM: route.distanceM,
+    width,
+    height,
+  };
+  const playbackLayer = document.createElementNS(ns, "g");
+  playbackLayer.setAttribute("id", "playbackLayer");
+  els.svg.appendChild(playbackLayer);
+
   els.svg.onpointermove = event => updateCursorReadout(nearestRouteDistanceFrom2D(event.clientX));
 
   function addText(ns, tx, ty, text) {
@@ -579,6 +607,9 @@ function renderSegmentList() {
     }
     select.addEventListener("change", () => {
       segment.type = select.value;
+      if (!supportsMotoDraft(segment.type)) {
+        segment.draftDistanceM = null;
+      }
       render();
     });
     select.addEventListener("click", event => event.stopPropagation());
@@ -629,13 +660,15 @@ function renderSegmentList() {
     remainingInput.addEventListener("click", event => event.stopPropagation());
     remainingLabel.appendChild(remainingInput);
 
-    if (segment.type === "moto") {
+    if (supportsMotoDraft(segment.type)) {
       const draftLabel = document.createElement("label");
       draftLabel.textContent = "Moto gap (m)";
       const draftInput = document.createElement("input");
       draftInput.type = "number";
       draftInput.min = "0.1";
       draftInput.step = "0.1";
+      draftInput.placeholder = "none";
+      draftInput.title = "Optional motorcycle ahead distance in metres (leave blank for no moto)";
       draftInput.value = Number.isFinite(segment.draftDistanceM)
         ? segment.draftDistanceM.toFixed(1)
         : "";
@@ -793,16 +826,14 @@ function activeScenarioPayload(result) {
     },
     protection_types: protectionTypes,
     segments: state.segments.map(segment => {
-      const typeInfo = protectionTypes[segment.type];
+      const typeInfo = protectionTypes[segment.type] || protectionTypes.solo;
       return {
         type: segment.type,
         label: typeInfo.label,
         start_distance_m: segment.start,
         end_distance_m: segment.end,
         aero_multiplier: aeroMultiplierForType(segment.type, segment.draftDistanceM),
-        motorcycle_draft_distance_m: segment.type === "moto"
-          ? effectiveMotorcycleGap(segment.draftDistanceM)
-          : null
+        motorcycle_draft_distance_m: resolvedMotorcycleGap(segment.type, segment.draftDistanceM)
       };
     }),
     result: result ? {
@@ -925,10 +956,13 @@ function calculatePower() {
       );
       const aeroMultiplier = aeroMultiplierForType(slice.type, slice.draftDistanceM);
       const stat = segmentStats[slice.overlayIndex];
-      if (slice.type === "moto") {
-        stat.draftDistanceM = effectiveMotorcycleGap(slice.draftDistanceM);
+      const activeMotoGap = resolvedMotorcycleGap(slice.type, slice.draftDistanceM);
+      if (activeMotoGap !== null) {
+        stat.draftDistanceM = activeMotoGap;
         stat.aeroMultiplierLow = aeroMultiplierLow;
         stat.aeroMultiplierHigh = aeroMultiplierHigh;
+      } else {
+        stat.draftDistanceM = null;
       }
       const aeroSlice = 0.5 * rho * cda * aeroMultiplier * Math.pow(airSpeed, 3) * timeS;
       const aeroSliceLow = 0.5 * rho * cda * aeroMultiplierLow * Math.pow(airSpeed, 3) * timeS;
@@ -1038,7 +1072,7 @@ function calculatePower() {
     totalPowerHighW,
     motoPowerLowW,
     motoPowerHighW,
-    hasMotoDraft: segmentStats.some(stat => stat.type === "moto"),
+    hasMotoDraft: segmentStats.some(stat => Number.isFinite(stat.draftDistanceM) && stat.draftDistanceM > 0),
     gravityPowerW,
     rollingPowerW,
     aeroPowerW,
@@ -1159,16 +1193,17 @@ function segmentSlices(routeSegment) {
 function renderSegmentBreakdown(segmentStats) {
   els.segmentBreakdown.innerHTML = "";
   segmentStats.forEach(stat => {
-    const info = protectionTypes[stat.type];
+    const info = protectionTypes[stat.type] || protectionTypes.solo;
+    const hasMoto = Number.isFinite(stat.draftDistanceM) && stat.draftDistanceM > 0;
     const row = document.createElement("div");
     row.className = "breakdown-row";
     row.innerHTML = `
-      <strong>${info.label}${stat.type === "moto" ? ` · ${Number(stat.draftDistanceM).toFixed(1)} m gap` : ""} · ${meters(stat.distanceM)}</strong>
+      <strong>${info.label}${hasMoto ? ` + Moto (${Number(stat.draftDistanceM).toFixed(1)} m)` : ""} · ${meters(stat.distanceM)}</strong>
       <div class="breakdown-metrics">
         <span>Grade ${stat.gradientPercent.toFixed(1)}%</span>
         <span>VAM ${stat.vam.toFixed(0)}</span>
         <span>Power ${stat.totalPowerW.toFixed(0)} W</span>
-        ${stat.type === "moto" ? `<span>Aero factor ${stat.aeroMultiplierLow.toFixed(2)}–${stat.aeroMultiplierHigh.toFixed(2)}</span>` : ""}
+        ${hasMoto ? `<span>Aero factor ${stat.aeroMultiplierLow.toFixed(2)}–${stat.aeroMultiplierHigh.toFixed(2)}</span>` : ""}
         <span>Aero ${stat.aeroPowerW.toFixed(0)} W</span>
         <span>Elev ${stat.elevationChangeM.toFixed(0)} m</span>
         <span>Ascent ${stat.ascentM.toFixed(0)} m</span>
@@ -1348,8 +1383,7 @@ function segmentColorAtDistance(distanceM) {
 }
 
 function build3dBreakpointOverlay(overlayGroup, viewport) {
-  const radius = Math.max(viewport.getSceneSpan() * 0.011, 6);
-  const markerGeometry = new THREE.SphereGeometry(radius, 18, 18);
+  const markerGeometry = new THREE.SphereGeometry(1, 18, 18);
   for (let i = 1; i < state.segments.length; i += 1) {
     const point = viewport.pointAtDistance(state.segments[i].start);
     if (!point) continue;
@@ -1361,6 +1395,7 @@ function build3dBreakpointOverlay(overlayGroup, viewport) {
     const sphere = new THREE.Mesh(markerGeometry, material);
     sphere.position.copy(point);
     sphere.userData.breakpointIndex = i;
+    sphere.userData.screenRadiusPx = isSelected ? 10 : 8.5;
     overlayGroup.add(sphere);
   }
 }
@@ -1538,11 +1573,10 @@ function fittedMotorcycleCurve(distanceM, [amplitude, offsetM, exponent]) {
   return 1 - amplitude / Math.pow(distanceM + offsetM, exponent);
 }
 
-function effectiveMotorcycleGap(intervalDistanceM) {
+function resolvedMotorcycleGap(type, intervalDistanceM) {
+  if (!supportsMotoDraft(type)) return null;
   if (Number.isFinite(intervalDistanceM) && intervalDistanceM > 0) return intervalDistanceM;
-  const fallback = optionalPositiveNumber(els.motoGapFallback);
-  if (fallback !== null) return fallback;
-  throw new Error("Enter a positive motorcycle gap for each moto interval, or set a mean-gap fallback.");
+  return optionalPositiveNumber(els.motoGapFallback);
 }
 
 function optionalPositiveNumber(input) {
@@ -1555,16 +1589,20 @@ function optionalPositiveNumber(input) {
 }
 
 function aeroMultiplierBoundsForType(type, draftDistanceM) {
-  if (type === "moto") {
-    return motorcycleDraftAeroMultiplierBounds(effectiveMotorcycleGap(draftDistanceM));
+  const base = (protectionTypes[type] || protectionTypes.solo).aeroMultiplier;
+  const gap = resolvedMotorcycleGap(type, draftDistanceM);
+  if (gap !== null) {
+    const [low, high] = motorcycleDraftAeroMultiplierBounds(gap);
+    return [base * low, base * high];
   }
-  const multiplier = protectionTypes[type].aeroMultiplier;
-  return [multiplier, multiplier];
+  return [base, base];
 }
 
 function aeroMultiplierForType(type, draftDistanceM) {
-  if (type === "moto") return motorcycleDraftAeroMultiplier(effectiveMotorcycleGap(draftDistanceM));
-  return protectionTypes[type].aeroMultiplier;
+  const base = (protectionTypes[type] || protectionTypes.solo).aeroMultiplier;
+  const gap = resolvedMotorcycleGap(type, draftDistanceM);
+  if (gap !== null) return base * motorcycleDraftAeroMultiplier(gap);
+  return base;
 }
 
 function linearInterpolate(x, x0, y0, x1, y1) {

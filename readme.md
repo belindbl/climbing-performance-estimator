@@ -38,7 +38,6 @@ Use `uv add <package>` for runtime dependencies and `uv add --dev <package>` for
 
 ```powershell
 uv run python tools/open_segment_gui.py
-uv run python tools/gpx_comp.py data/ride.gpx
 uv run python tools/open_gpx_3d_exp.py "data/gpx/Alpe d'Huez.gpx"
 uv run --group dev python tools/view_gpx_3d.py "data/gpx/Alpe d'Huez.gpx"
 ```
@@ -123,14 +122,12 @@ climbing_performance/
 
 tools/
   _gui_common.py        shared local server and cached map/DEM tile proxy
-  open_segment_gui.py   local server launcher for the segment GUI
+  open_segment_gui.py   local server launcher for the unified segment & comparison GUI
   open_gpx_3d_exp.py    local server launcher for the standalone 3D GPX cropper
-  gpx_comp.py           local server launcher for the GPX comparison GUI
   view_gpx_3d.py        standalone PyVista 3D GPX viewer and cropper
   shared/               shared Three.js 3D viewer engine and dark theme CSS
-  segment_gui/          interactive 2D/3D route segmentation interface
+  segment_gui/          interactive 2D/3D route segmentation, multi-GPX comparison, and 1x-16x playback UI
   gpx_3d_exp/           standalone Three.js 3D GPX viewer and cropper
-  gpx_compare_gui/      browser GPX comparison interface
 
 data/
   gpx/                  bundled and reference GPX routes

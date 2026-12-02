@@ -21,6 +21,10 @@ from _gui_common import (
     prune_tile_cache,
     try_serve_tile_request,
 )
+from climbing_performance.gpx_compare import (
+    compare_segment_payload,
+    comparison_load_payload,
+)
 from climbing_performance.route_hydration import hydrate_route_payload
 
 
@@ -89,6 +93,34 @@ class SegmentGuiHandler(NoStoreGuiHandler):
                 request_payload = self._read_json_body()
                 response_payload = hydrate_route_payload(request_payload, self.repo_root)
             except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                self._send_json({"error": str(exc)}, status=400)
+                return
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=502)
+                return
+
+            self._send_json(response_payload)
+            return
+
+        if self.path == "/api/compare/load":
+            try:
+                request_payload = self._read_json_body()
+                response_payload = comparison_load_payload(request_payload)
+            except (json.JSONDecodeError, TypeError, ValueError, OSError) as exc:
+                self._send_json({"error": str(exc)}, status=400)
+                return
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=502)
+                return
+
+            self._send_json(response_payload)
+            return
+
+        if self.path == "/api/compare/segment":
+            try:
+                request_payload = self._read_json_body()
+                response_payload = compare_segment_payload(request_payload)
+            except (json.JSONDecodeError, TypeError, ValueError, OSError) as exc:
                 self._send_json({"error": str(exc)}, status=400)
                 return
             except Exception as exc:
