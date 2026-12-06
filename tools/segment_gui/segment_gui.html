@@ -83,7 +83,7 @@
         </div>
         <div id="route3dView" class="route3d-wrap" aria-label="3D route with editable segment breakpoints">
           <div id="route3dCanvasHost" class="route3d-canvas-host"></div>
-          <div class="gpx3d-hint-bar">L-Drag: Pan X/Y &nbsp;&bull;&nbsp; Mid/R-Drag: Look (camera-centered) &nbsp;&bull;&nbsp; Scroll: Forward/Back &nbsp;&bull;&nbsp; Shift+Scroll: Altitude &nbsp;&bull;&nbsp; Keys: [M] Map [N] North [T] Top</div>
+          <div class="gpx3d-hint-bar">L-Drag: Pan surface &nbsp;&bull;&nbsp; Mid/R-Drag: Orbit (at cursor) &nbsp;&bull;&nbsp; Scroll: Zoom to cursor &nbsp;&bull;&nbsp; Shift+Scroll: Altitude &nbsp;&bull;&nbsp; Keys: [M] Map [N] North [T] Top</div>
           <div class="route3d-status" id="route3dStatus">3D route loading</div>
           <div class="gpx3d-status-toast" id="route3dToast"></div>
           <div class="gpx3d-legend hidden" id="route3dLegend">
@@ -199,7 +199,7 @@
       <div class="inputs">
         <label>Rider weight (kg)<input id="riderMass" type="number" min="1" step="0.1" value="60"></label>
         <label>Bike weight (kg)<input id="bikeMass" type="number" min="1" step="0.1" value="8"></label>
-        <label>CdA (m2)<input id="cda" type="number" min="0" step="0.01" value="0.33"></label>
+        <label>CdA (m2)<input id="cda" type="number" min="0" step="0.01" value="0.3"></label>
         <label>Crr<input id="crr" type="number" min="0" step="0.0005" value="0.004"></label>
         <label title="Default motorcycle gap applied to Solo and 1st wheel segments without an explicit gap (leave blank for no moto)">Mean moto gap fallback (m)<input id="motoGapFallback" type="number" min="0.1" step="0.1" value="" placeholder="none"></label>
         <label>Reference temp (°C)<input id="temperature" type="number" step="0.1" value=""></label>

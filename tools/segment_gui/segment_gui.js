@@ -319,7 +319,7 @@ function routeFromHydratedPayload(payload) {
       startElevationM: segment.start_elevation_m,
       endElevationM: segment.end_elevation_m
     })),
-    name: routePayload.name || "GPX Route",
+    name: routePayload.name || "Unnamed Route",
     distanceM: routePayload.distance_m,
     ascentM: routePayload.ascent_m,
     descentM: routePayload.descent_m,

@@ -11,6 +11,9 @@
   const BASEMAP_META = {
     osm: {
       maxZoom: 17,
+      baseMaxTiles: 16,
+      corridorMaxTiles: 48,
+      corridorZoomBoost: 1,
       attributionHtml:
         'Map data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> ' +
         '(<a href="https://opendatacommons.org/licenses/odbl/" target="_blank" rel="noopener noreferrer">ODbL</a>)',
@@ -19,6 +22,9 @@
     },
     topo: {
       maxZoom: 15,
+      baseMaxTiles: 16,
+      corridorMaxTiles: 48,
+      corridorZoomBoost: 1,
       attributionHtml:
         'Map data: &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>, ' +
         '<a href="https://viewfinderpanoramas.org" target="_blank" rel="noopener noreferrer">SRTM</a> | ' +
@@ -29,6 +35,9 @@
     },
     sat: {
       maxZoom: 17,
+      baseMaxTiles: 25,
+      corridorMaxTiles: 64,
+      corridorZoomBoost: 2,
       attributionHtml:
         'Powered by <a href="https://www.esri.com" target="_blank" rel="noopener noreferrer">Esri</a> &mdash; ' +
         "Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community",
@@ -132,7 +141,7 @@
         const ny = dzdy;
         const nz = 1.0;
         const nLen = Math.hypot(nx, ny, nz) || 1;
-        const shade = Math.max(0.45, Math.min(1.25, 0.55 + 0.65 * ((-0.5 * nx + 0.5 * ny + 0.707 * nz) / nLen)));
+        const shade = Math.max(0.45, Math.min(1.0, 0.5 + 0.5 * ((-0.5 * nx + 0.5 * ny + 0.707 * nz) / nLen)));
         const [r, g, b] = sampleRamp((ele - minEle) / span);
         const idx = (y * outW + x) * 4;
         data[idx] = Math.min(255, Math.round(r * shade));
@@ -530,7 +539,7 @@
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.container.appendChild(this.renderer.domElement);
 
-      // Camera-centered free-look + horizontal X/Y pan + Z scroll controller
+      // Surface-centric navigation: cursor-anchored pan, cursor-pivot orbit, cursor-targeted zoom.
       // Three.js is Y-up right-handed: +X = East, +Y = Up, -Z = North.
       // yaw = 0 looks North (-Z); yaw = +pi/2 looks East (+X); pitch < 0 looks down.
       this.camState = {
@@ -540,13 +549,20 @@
         sceneSpan: 1000,
         focusY: 0,
       };
-      this._dragMode = null; // "pan" | "look"
+      this._dragMode = null; // "pan" | "orbit"
       this._lastX = 0;
       this._lastY = 0;
+      this._raycaster = new THREE.Raycaster();
+      this._orbitPivot = null;
+      this._panAnchor = null;
+      this._panPlane = null;
+      this._lastSurfaceDist = 1000;
       this._bindCameraControls();
 
-      this.scene.add(new THREE.AmbientLight(0xffffff, 0.72));
-      const dirLight = new THREE.DirectionalLight(0xffffff, 0.65);
+      // Normalized scene lighting (ambient + directional <= 1.0) so bright OSM/Topo
+      // basemaps draped on 3D DEM terrain never clip to pure white on sun-facing slopes.
+      this.scene.add(new THREE.AmbientLight(0xffffff, 0.58));
+      const dirLight = new THREE.DirectionalLight(0xffffff, 0.42);
       dirLight.position.set(4000, 9000, 5000);
       this.scene.add(dirLight);
 
@@ -556,12 +572,26 @@
       this.overlayGroup = new THREE.Group();
       this.riderMarkersGroup = new THREE.Group();
       this._riderMarkerPool = new Map();
+
+      this._pivotIndicator = new THREE.Mesh(
+        new THREE.SphereGeometry(1, 14, 12),
+        new THREE.MeshBasicMaterial({
+          color: 0x7cc4ff,
+          transparent: true,
+          opacity: 0.85,
+          depthTest: false,
+        })
+      );
+      this._pivotIndicator.renderOrder = 999;
+      this._pivotIndicator.visible = false;
+
       this.scene.add(
         this.basemapGroup,
         this.compassGroup,
         this.routeGroup,
         this.overlayGroup,
-        this.riderMarkersGroup
+        this.riderMarkersGroup,
+        this._pivotIndicator
       );
 
       this._onResize = () => this.resize();
@@ -800,8 +830,73 @@
       this._applyCameraState();
     }
 
+    _pointerToNdc(clientX, clientY) {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      return new THREE.Vector2(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1
+      );
+    }
+
+    _terrainHeightAtWorldXZ(worldX, worldZ) {
+      if (!this._terrainMeshActive || !this._demCache || !this.enu) return null;
+      const radToDeg = 180 / Math.PI;
+      const lon = this.enu.centerLon + (worldX * radToDeg) / (EARTH_RADIUS_M * this.enu.cosLat);
+      const lat = this.enu.centerLat - (worldZ * radToDeg) / EARTH_RADIUS_M;
+      const demEle = sampleDemBilinear(this._demCache, lat, lon);
+      if (!Number.isFinite(demEle)) return null;
+      const zScale = Math.max(0.1, Number(this.options.zScale) || 1);
+      return (demEle + this._demActiveOffsetM - this.enu.minEle) * zScale;
+    }
+
+    _pickSurfacePoint(clientX, clientY) {
+      const ndc = this._pointerToNdc(clientX, clientY);
+      const fallbackDist = Math.max(this._lastSurfaceDist || this.camState.sceneSpan * 0.75, 20);
+      if (!ndc) {
+        const fwd = this._getForwardVec();
+        return {
+          point: this.camState.pos.clone().addScaledVector(fwd, fallbackDist),
+          hitSurface: false,
+        };
+      }
+
+      this._raycaster.setFromCamera(ndc, this.camera);
+      const targets = [];
+      if (this.basemapGroup && this.basemapGroup.visible && this.basemapGroup.children.length > 0) {
+        targets.push(...this.basemapGroup.children);
+      }
+      if (this.routeGroup && this.routeGroup.children.length > 0) {
+        targets.push(...this.routeGroup.children);
+      }
+
+      if (targets.length > 0) {
+        const hits = this._raycaster.intersectObjects(targets, false);
+        if (hits.length > 0) {
+          this._lastSurfaceDist = Math.max(5, hits[0].distance);
+          return { point: hits[0].point.clone(), hitSurface: true };
+        }
+      }
+
+      const focusPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.camState.focusY);
+      const planeHit = new THREE.Vector3();
+      if (this._raycaster.ray.intersectPlane(focusPlane, planeHit)) {
+        const dist = this.camState.pos.distanceTo(planeHit);
+        const maxDist = Math.max(this.camState.sceneSpan * 15, 10000);
+        if (dist > 1 && dist < maxDist) {
+          this._lastSurfaceDist = dist;
+          return { point: planeHit, hitSurface: false };
+        }
+      }
+
+      const pt = new THREE.Vector3();
+      this._raycaster.ray.at(fallbackDist, pt);
+      return { point: pt, hitSurface: false };
+    }
+
     _bindCameraControls() {
       const domEl = this.renderer.domElement;
+      const worldUp = new THREE.Vector3(0, 1, 0);
 
       this._onContextMenu = (e) => e.preventDefault();
       this._onAuxClick = (e) => {
@@ -812,13 +907,23 @@
           if (this.shouldSuppressPan && this.shouldSuppressPan(e)) {
             return;
           }
+          const picked = this._pickSurfacePoint(e.clientX, e.clientY);
           this._dragMode = "pan";
+          this._panAnchor = picked.point.clone();
+          this._panPlane = new THREE.Plane(worldUp, -picked.point.y);
           this._lastX = e.clientX;
           this._lastY = e.clientY;
           domEl.style.cursor = "grabbing";
         } else if (e.button === 1 || e.button === 2) {
           e.preventDefault();
-          this._dragMode = "look";
+          const picked = this._pickSurfacePoint(e.clientX, e.clientY);
+          this._dragMode = "orbit";
+          this._orbitPivot = picked.point.clone();
+          if (this._pivotIndicator) {
+            this._pivotIndicator.position.copy(this._orbitPivot);
+            this._pivotIndicator.visible = true;
+            this._updateScreenScaledMarkers();
+          }
           this._lastX = e.clientX;
           this._lastY = e.clientY;
           domEl.style.cursor = "move";
@@ -833,33 +938,90 @@
         if (dx === 0 && dy === 0) return;
 
         if (this._dragMode === "pan") {
-          const h = Math.max(domEl.clientHeight || 460, 1);
-          const refDist = Math.max(
-            Math.abs(this.camState.pos.y - this.camState.focusY),
-            this.camState.sceneSpan * 0.06,
-            20
-          );
-          const metersPerPx =
-            (2 * refDist * Math.tan(((this.camera.fov * Math.PI) / 180) * 0.5)) / h;
-          const cosY = Math.cos(this.camState.yaw);
-          const sinY = Math.sin(this.camState.yaw);
-          const moveRight = -dx * metersPerPx;
-          const moveFwd = dy * metersPerPx;
-          this.camState.pos.x += cosY * moveRight + sinY * moveFwd;
-          this.camState.pos.z += sinY * moveRight - cosY * moveFwd;
+          let pannedOnPlane = false;
+          if (this._panAnchor && this._panPlane) {
+            const ndc = this._pointerToNdc(e.clientX, e.clientY);
+            if (ndc) {
+              this._raycaster.setFromCamera(ndc, this.camera);
+              const hit = new THREE.Vector3();
+              if (this._raycaster.ray.intersectPlane(this._panPlane, hit)) {
+                const dist = this.camState.pos.distanceTo(hit);
+                const maxDist = Math.max(this.camState.sceneSpan * 15, 10000);
+                if (dist > 1 && dist < maxDist) {
+                  const deltaX = this._panAnchor.x - hit.x;
+                  const deltaZ = this._panAnchor.z - hit.z;
+                  const maxStep = Math.max(this.camState.sceneSpan * 0.5, 500);
+                  if (Math.hypot(deltaX, deltaZ) <= maxStep) {
+                    this.camState.pos.x += deltaX;
+                    this.camState.pos.z += deltaZ;
+                    pannedOnPlane = true;
+                  }
+                }
+              }
+            }
+          }
+          if (!pannedOnPlane) {
+            const h = Math.max(domEl.clientHeight || 460, 1);
+            const refDist = Math.max(
+              this._lastSurfaceDist || Math.abs(this.camState.pos.y - this.camState.focusY),
+              this.camState.sceneSpan * 0.06,
+              20
+            );
+            const metersPerPx =
+              (2 * refDist * Math.tan(((this.camera.fov * Math.PI) / 180) * 0.5)) / h;
+            const cosY = Math.cos(this.camState.yaw);
+            const sinY = Math.sin(this.camState.yaw);
+            const moveRight = -dx * metersPerPx;
+            const moveFwd = dy * metersPerPx;
+            this.camState.pos.x += cosY * moveRight + sinY * moveFwd;
+            this.camState.pos.z += sinY * moveRight - cosY * moveFwd;
+          }
           this._applyCameraState();
-        } else if (this._dragMode === "look") {
-          this.camState.yaw -= dx * LOOK_RAD_PER_PX;
-          this.camState.pitch = Math.max(
+        } else if (this._dragMode === "orbit" && this._orbitPivot) {
+          const pivot = this._orbitPivot;
+          const offset = this.camState.pos.clone().sub(pivot);
+
+          // 1. Horizontal orbit around world +Y passing through pivot
+          const yawAngle = -dx * LOOK_RAD_PER_PX;
+          offset.applyAxisAngle(worldUp, yawAngle);
+          this.camState.yaw -= yawAngle;
+
+          // 2. Vertical orbit around camera's horizontal right axis passing through pivot
+          const dPitch = -dy * LOOK_RAD_PER_PX;
+          const clampedPitch = Math.max(
             -MAX_PITCH,
-            Math.min(MAX_PITCH, this.camState.pitch + dy * LOOK_RAD_PER_PX)
+            Math.min(MAX_PITCH, this.camState.pitch + dPitch)
           );
+          const appliedPitch = clampedPitch - this.camState.pitch;
+          if (Math.abs(appliedPitch) > 1e-7) {
+            const rightAxis = new THREE.Vector3(
+              Math.cos(this.camState.yaw),
+              0,
+              Math.sin(this.camState.yaw)
+            );
+            const candidateOffset = offset.clone().applyAxisAngle(rightAxis, appliedPitch);
+            const candidatePos = pivot.clone().add(candidateOffset);
+            const groundY = this._terrainHeightAtWorldXZ(candidatePos.x, candidatePos.z);
+            const minCamY = groundY !== null ? groundY + 3.0 : -Infinity;
+            if (candidatePos.y >= minCamY || appliedPitch < 0) {
+              offset.copy(candidateOffset);
+              this.camState.pitch = clampedPitch;
+            }
+          }
+
+          this.camState.pos.copy(pivot).add(offset);
           this._applyCameraState();
         }
       };
       this._onMouseUp = () => {
         if (!this._dragMode) return;
         this._dragMode = null;
+        this._orbitPivot = null;
+        this._panAnchor = null;
+        this._panPlane = null;
+        if (this._pivotIndicator) {
+          this._pivotIndicator.visible = false;
+        }
         domEl.style.cursor = "";
       };
       this._onWheel = (e) => {
@@ -868,17 +1030,34 @@
           e.shiftKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
         if (rawDelta === 0) return;
         const ticks = Math.max(-3, Math.min(3, rawDelta / 100));
-        const refDist = Math.max(
-          Math.abs(this.camState.pos.y - this.camState.focusY),
-          this.camState.sceneSpan * 0.03,
-          10
-        );
-        const step = -ticks * refDist * 0.14;
         if (e.shiftKey) {
-          this.camState.pos.y += step;
-        } else {
-          const fwd = this._getForwardVec();
-          this.camState.pos.addScaledVector(fwd, step);
+          const refDist = Math.max(
+            this._lastSurfaceDist || Math.abs(this.camState.pos.y - this.camState.focusY),
+            this.camState.sceneSpan * 0.03,
+            10
+          );
+          this.camState.pos.y += -ticks * refDist * 0.14;
+          this._applyCameraState();
+          return;
+        }
+
+        const picked = this._pickSurfacePoint(e.clientX, e.clientY);
+        const toTarget = picked.point.clone().sub(this.camState.pos);
+        const dist = toTarget.length();
+        if (dist > 1e-3) {
+          const maxZoomOut = Math.max(this.camState.sceneSpan * 12, 12000);
+          let move = -ticks * dist * 0.14;
+          if (move > 0) {
+            move = Math.min(move, Math.max(0, dist - 5));
+          } else {
+            move = Math.max(move, dist - maxZoomOut);
+          }
+          this.camState.pos.addScaledVector(toTarget.divideScalar(dist), move);
+          const groundY = this._terrainHeightAtWorldXZ(this.camState.pos.x, this.camState.pos.z);
+          if (groundY !== null && this.camState.pos.y < groundY + 3.0) {
+            this.camState.pos.y = groundY + 3.0;
+          }
+          this._lastSurfaceDist = Math.max(5, dist - move);
         }
         this._applyCameraState();
       };
@@ -1060,6 +1239,12 @@
       disposeGroup(this.overlayGroup);
       disposeGroup(this.riderMarkersGroup);
       this._riderMarkerPool.clear();
+      if (this._pivotIndicator) {
+        if (this._pivotIndicator.geometry) this._pivotIndicator.geometry.dispose();
+        if (this._pivotIndicator.material) this._pivotIndicator.material.dispose();
+        this.scene.remove(this._pivotIndicator);
+        this._pivotIndicator = null;
+      }
       if (this.renderer) {
         this.renderer.dispose();
         if (this.renderer.domElement && this.renderer.domElement.parentNode) {
@@ -1100,6 +1285,12 @@
             obj.scale.setScalar(this._worldRadiusForPixels(obj.position, px));
           }
         }
+      }
+
+      if (this._pivotIndicator && this._pivotIndicator.visible) {
+        this._pivotIndicator.scale.setScalar(
+          this._worldRadiusForPixels(this._pivotIndicator.position, 5.5)
+        );
       }
 
       if (this.riderMarkersGroup && this.riderMarkersGroup.visible && this._riderMarkerPool.size > 0) {
@@ -1193,8 +1384,154 @@
       this._syncBoundingCircleVisibility();
     }
 
-    async _fetchStitchedTiles(provider, minLat, maxLat, minLon, maxLon, maxZoom) {
-      const { z, x0, x1, y0, y1 } = chooseZoom(minLat, maxLat, minLon, maxLon, maxZoom);
+    _collectCorridorTiles(z, minX, maxX, minY, maxY) {
+      if (!this.points || this.points.length === 0) return [];
+      const seen = new Set();
+      const tiles = [];
+      const addTile = (tx, ty) => {
+        if (tx < minX || tx > maxX || ty < minY || ty > maxY) return;
+        const key = `${tx},${ty}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          tiles.push({ tx, ty });
+        }
+      };
+
+      let prevFx = null;
+      let prevFy = null;
+      for (let i = 0; i < this.points.length; i++) {
+        const p = this.points[i];
+        const fx = lonToTileX(p.lon, z);
+        const fy = latToTileY(p.lat, z);
+        addTile(Math.floor(fx), Math.floor(fy));
+        if (prevFx !== null) {
+          const steps = Math.ceil(Math.max(Math.abs(fx - prevFx), Math.abs(fy - prevFy)) * 2);
+          if (steps > 1) {
+            for (let s = 1; s < steps; s++) {
+              const t = s / steps;
+              addTile(Math.floor(prevFx + (fx - prevFx) * t), Math.floor(prevFy + (fy - prevFy) * t));
+            }
+          }
+        }
+        prevFx = fx;
+        prevFy = fy;
+      }
+      return tiles;
+    }
+
+    _loadTileImage(provider, z, tx, ty) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => resolve({ img, tx, ty });
+        img.onerror = () => resolve(null);
+        img.src = `/api/tiles/${provider}/${z}/${tx}/${ty}.png`;
+      });
+    }
+
+    async _fetchCorridorStitchedTiles(provider, minLat, maxLat, minLon, maxLon, meta) {
+      const base = chooseZoom(minLat, maxLat, minLon, maxLon, meta.maxZoom, meta.baseMaxTiles || 16);
+      const baseCols = base.x1 - base.x0 + 1;
+      const baseRows = base.y1 - base.y0 + 1;
+      const maxTex = Math.min(
+        (this.renderer && this.renderer.capabilities && this.renderer.capabilities.maxTextureSize) || 4096,
+        8192
+      );
+
+      let zHi = base.z;
+      let corridorTiles = [];
+      const maxBoost = Math.min(meta.corridorZoomBoost || 1, meta.maxZoom - base.z);
+      const corridorBudget = meta.corridorMaxTiles || 48;
+
+      for (let boost = maxBoost; boost >= 1; boost--) {
+        const scale = 1 << boost;
+        if (baseCols * TILE_SIZE * scale > maxTex || baseRows * TILE_SIZE * scale > maxTex) {
+          continue;
+        }
+        const zCand = base.z + boost;
+        const candTiles = this._collectCorridorTiles(
+          zCand,
+          base.x0 * scale,
+          (base.x1 + 1) * scale - 1,
+          base.y0 * scale,
+          (base.y1 + 1) * scale - 1
+        );
+        if (candTiles.length > 0 && candTiles.length <= corridorBudget) {
+          zHi = zCand;
+          corridorTiles = candTiles;
+          break;
+        }
+      }
+
+      const scale = 1 << (zHi - base.z);
+      const canvas = document.createElement("canvas");
+      canvas.width = baseCols * TILE_SIZE * scale;
+      canvas.height = baseRows * TILE_SIZE * scale;
+      const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingEnabled = true;
+      ctx.fillStyle = "#181e26";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const baseLoads = [];
+      for (let tx = base.x0; tx <= base.x1; tx++) {
+        for (let ty = base.y0; ty <= base.y1; ty++) {
+          baseLoads.push(this._loadTileImage(provider, base.z, tx, ty));
+        }
+      }
+      const corridorLoads = corridorTiles.map(({ tx, ty }) =>
+        this._loadTileImage(provider, zHi, tx, ty)
+      );
+
+      const [baseResults, corridorResults] = await Promise.all([
+        Promise.all(baseLoads),
+        Promise.all(corridorLoads),
+      ]);
+
+      let okCount = 0;
+      const baseDrawSize = TILE_SIZE * scale;
+      for (const item of baseResults) {
+        if (!item) continue;
+        okCount++;
+        ctx.drawImage(
+          item.img,
+          (item.tx - base.x0) * baseDrawSize,
+          (item.ty - base.y0) * baseDrawSize,
+          baseDrawSize,
+          baseDrawSize
+        );
+      }
+
+      const originHiX = base.x0 * scale;
+      const originHiY = base.y0 * scale;
+      for (const item of corridorResults) {
+        if (!item) continue;
+        okCount++;
+        ctx.drawImage(
+          item.img,
+          (item.tx - originHiX) * TILE_SIZE,
+          (item.ty - originHiY) * TILE_SIZE,
+          TILE_SIZE,
+          TILE_SIZE
+        );
+      }
+
+      return {
+        canvas,
+        z: zHi,
+        x0: base.x0,
+        x1: base.x1,
+        y0: base.y0,
+        y1: base.y1,
+        okCount,
+        westLon: tileXToLon(base.x0, base.z),
+        eastLon: tileXToLon(base.x1 + 1, base.z),
+        northLat: tileYToLat(base.y0, base.z),
+        southLat: tileYToLat(base.y1 + 1, base.z),
+      };
+    }
+
+    async _fetchStitchedTiles(provider, minLat, maxLat, minLon, maxLon, maxZoom, maxTiles) {
+      const { z, x0, x1, y0, y1 } = chooseZoom(minLat, maxLat, minLon, maxLon, maxZoom, maxTiles);
       const cols = x1 - x0 + 1;
       const rows = y1 - y0 + 1;
       const canvas = document.createElement("canvas");
@@ -1318,7 +1655,7 @@
         }
       } else {
         const [imgRes, demRes] = await Promise.all([
-          this._fetchStitchedTiles(provider, minLat, maxLat, minLon, maxLon, meta.maxZoom),
+          this._fetchCorridorStitchedTiles(provider, minLat, maxLat, minLon, maxLon, meta),
           wantsTerrain ? this._ensureDem(minLat, maxLat, minLon, maxLon) : Promise.resolve(null),
         ]);
         if (token !== this.basemapToken || this._disposed) return;
@@ -1376,13 +1713,26 @@
         posAttr.needsUpdate = true;
         planeGeom.computeVertexNormals();
 
-        const terrainMat = new THREE.MeshLambertMaterial({
-          map: tex,
-          side: THREE.DoubleSide,
-          polygonOffset: true,
-          polygonOffsetFactor: 2,
-          polygonOffsetUnits: 2,
-        });
+        // DEM already bakes directional hillshading into its canvas texture; use unlit
+        // MeshBasicMaterial to avoid double-shading. For bright cartographic maps (osm, topo),
+        // apply a subtle tint so white/cream backgrounds stay crisp under Lambertian lighting.
+        const terrainMat =
+          provider === "dem"
+            ? new THREE.MeshBasicMaterial({
+                map: tex,
+                side: THREE.DoubleSide,
+                polygonOffset: true,
+                polygonOffsetFactor: 2,
+                polygonOffsetUnits: 2,
+              })
+            : new THREE.MeshLambertMaterial({
+                map: tex,
+                color: provider === "sat" ? 0xffffff : 0xe6e6e6,
+                side: THREE.DoubleSide,
+                polygonOffset: true,
+                polygonOffsetFactor: 2,
+                polygonOffsetUnits: 2,
+              });
         const mesh = new THREE.Mesh(planeGeom, terrainMat);
         mesh.position.set(cx, 0, cz);
         this.basemapGroup.add(mesh);
