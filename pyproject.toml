@@ -10,7 +10,6 @@ readme = "readme.md"
 requires-python = ">=3.12"
 dependencies = [
     "requests",
-    "tzdata",
 ]
 
 [project.scripts]

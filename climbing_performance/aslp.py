@@ -1,6 +1,3 @@
-from dataclasses import dataclass
-
-
 # Empirical CP remaining fraction vs altitude, derived from Townsend et al. 2017
 # Baseline is effectively sea-level/low-altitude performance.
 _CP_REMAINING_POINTS = [

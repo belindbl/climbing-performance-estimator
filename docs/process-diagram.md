@@ -2,11 +2,11 @@
 
 ```mermaid
 flowchart TD
-    User[User] --> Main[main.py]
+    User[User] --> CLI[climbing_performance/cli.py]
     User --> Notebooks[notebooks/*.ipynb]
 
-    Main --> Models[models.py<br/>Rider, Bike, Climb]
-    Main --> RouteEstimate[workflow.summarise_gpx_performance]
+    CLI --> Models[models.py<br/>Rider, Bike, Climb]
+    CLI --> RouteEstimate[workflow.summarise_gpx_performance]
     RouteEstimate --> SegmentWork[workflow.summarise_segmented_route_performance]
 
     SegmentWork --> BasicMetrics
@@ -48,7 +48,7 @@ flowchart TD
     SegmentWork --> Total
     SegmentWork --> Wkg
 
-    Summary --> Print[print_performance_summary]
+    Summary --> Print[CLI / GUI output]
 
     Notebooks --> GPXParse[gpx.parse_gpx]
     GPXParse --> TrackPoints[TrackPoint list]
@@ -82,7 +82,6 @@ flowchart LR
 
     WeatherAPI[Weather API pipeline] --> WeatherData[Weather samples and wind components]
 
-    RouteData -. planned integration .-> MainPipeline
     RouteData --> MainPipeline
     WeatherData --> MainPipeline
 ```

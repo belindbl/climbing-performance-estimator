@@ -1048,11 +1048,6 @@
       this._rebuildOverlay();
     }
 
-    refreshOverlay() {
-      if (!this.enu) return;
-      this._rebuildOverlay();
-    }
-
     getSceneSpan() {
       if (!this.enu) return 100;
       return Math.max(this.enu.spanX, this.enu.spanZ, this.enu.spanY, 100);
@@ -1688,11 +1683,6 @@
         }
       }
       this._updateScreenScaledMarkers();
-    }
-
-    clearRiderMarkers() {
-      disposeGroup(this.riderMarkersGroup);
-      this._riderMarkerPool.clear();
     }
 
     resize() {

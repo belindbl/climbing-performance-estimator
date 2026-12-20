@@ -487,69 +487,6 @@ function syncWeatherControls() {
   els.windDirection.value = normalizeDegrees(Number(sample.wind_direction_deg)).toFixed(0);
 }
 
-function parseGpx(text) {
-  const xml = new DOMParser().parseFromString(text, "application/xml");
-  const trkpts = [...xml.getElementsByTagNameNS("*", "trkpt")];
-  if (trkpts.length < 2) throw new Error("GPX needs at least two track points");
-
-  const points = trkpts.map(point => {
-    const eleNode = point.getElementsByTagNameNS("*", "ele")[0];
-    const timeNode = point.getElementsByTagNameNS("*", "time")[0];
-    return {
-      lat: Number(point.getAttribute("lat")),
-      lon: Number(point.getAttribute("lon")),
-      ele: eleNode ? Number(eleNode.textContent) : null,
-      time: timeNode ? new Date(timeNode.textContent) : null,
-      distance: 0
-    };
-  });
-
-  const segments = [];
-  let cumulative = 0;
-  let ascent = 0;
-  let descent = 0;
-
-  for (let i = 0; i < points.length - 1; i += 1) {
-    const start = points[i];
-    const end = points[i + 1];
-    const distanceM = haversine(start.lat, start.lon, end.lat, end.lon);
-    if (distanceM <= 0) continue;
-    const elevationDeltaM = end.ele !== null && start.ele !== null ? end.ele - start.ele : 0;
-    const elapsedS = start.time && end.time ? (end.time - start.time) / 1000 : null;
-    end.distance = cumulative + distanceM;
-    cumulative += distanceM;
-    ascent += Math.max(0, elevationDeltaM);
-    descent += Math.abs(Math.min(0, elevationDeltaM));
-    segments.push({
-      startDistanceM: cumulative - distanceM,
-      endDistanceM: cumulative,
-      distanceM,
-      elevationDeltaM,
-      elapsedS,
-      bearingDeg: bearing(start.lat, start.lon, end.lat, end.lon),
-      start,
-      end
-    });
-  }
-
-  const elevations = points.map(point => point.ele).filter(value => value !== null);
-  const startTime = points.find(point => point.time)?.time;
-  const endTime = [...points].reverse().find(point => point.time)?.time;
-  const durationS = startTime && endTime ? (endTime - startTime) / 1000 : null;
-
-  return {
-    points,
-    segments,
-    distanceM: cumulative,
-    ascentM: ascent,
-    descentM: descent,
-    durationS,
-    avgAltitudeM: average(elevations),
-    minElevationM: Math.min(...elevations),
-    maxElevationM: Math.max(...elevations)
-  };
-}
-
 function render() {
   if (!state.route) return;
   normalizeSegments();
@@ -1707,12 +1644,6 @@ function nearestRouteDistanceFrom3D(event) {
   return state.route3d.viewport.nearestDistanceFromPointerEvent(event);
 }
 
-function reset3dCamera() {
-  if (state.route3d.viewport) {
-    state.route3d.viewport.setNorthUpOblique();
-  }
-}
-
 function resize3dRenderer() {
   if (state.route3d.viewport) {
     state.route3d.viewport.resize();
@@ -1727,15 +1658,6 @@ function haversine(lat1, lon1, lat2, lon2) {
   const dLambda = radians(lon2 - lon1);
   const a = Math.sin(dPhi / 2) ** 2 + Math.cos(phi1) * Math.cos(phi2) * Math.sin(dLambda / 2) ** 2;
   return 2 * earthRadiusM * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-function bearing(lat1, lon1, lat2, lon2) {
-  const phi1 = radians(lat1);
-  const phi2 = radians(lat2);
-  const dLambda = radians(lon2 - lon1);
-  const x = Math.sin(dLambda) * Math.cos(phi2);
-  const y = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLambda);
-  return (degrees(Math.atan2(x, y)) + 360) % 360;
 }
 
 function cpRemainingFractionAtAltitude(avgAltitudeM) {
@@ -1868,10 +1790,6 @@ function formatSigned(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return value;
   return number > 0 ? `+${value}` : `${value}`;
-}
-
-function average(values) {
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
 function radians(value) {

@@ -16,12 +16,13 @@ from climbing_performance.metrics import (
     air_density_from_weather,
 )
 from climbing_performance.route_hydration import (
+    clean_route_name,
+    route_payload,
     weather_sample_from_payload,
     weather_sample_payload,
 )
 from climbing_performance.weather import WeatherAPIError, WeatherSample
 from climbing_performance.workflow import fetch_route_weather_context
-from climbing_performance.route_hydration import clean_route_name, route_payload
 
 
 G = GRAVITY_M_S2
@@ -33,8 +34,7 @@ DEFAULT_CDA_M2 = 0.33
 DEFAULT_CRR = 0.004
 SYNC_MODE_DISTANCE = "distance"
 SYNC_MODE_LOCATION = "location"
-SYNC_MODE_TEMPORAL = "temporal"
-SYNC_MODES = {SYNC_MODE_DISTANCE, SYNC_MODE_LOCATION, SYNC_MODE_TEMPORAL}
+SYNC_MODES = {SYNC_MODE_DISTANCE, SYNC_MODE_LOCATION}
 
 
 @dataclass(frozen=True)

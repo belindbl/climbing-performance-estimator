@@ -25,10 +25,6 @@ class WeatherSample:
     surface_pressure_hpa: float | None = None
 
 
-def _kmh_to_ms(value_kmh: float) -> float:
-    return value_kmh / 3.6
-
-
 def _validate_lat_lon(latitude: float, longitude: float) -> None:
     if not (-90.0 <= latitude <= 90.0):
         raise ValueError(f"Latitude out of range: {latitude}")

@@ -10,9 +10,7 @@ onto a canonical 60 kg etalon reference rider for any segmented GPX climb.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 import math
-from pathlib import Path
 from typing import Sequence
 
 import numpy as np

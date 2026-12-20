@@ -29,12 +29,10 @@ from io import BytesIO
 import math
 from pathlib import Path
 import sys
-import tempfile
 import xml.etree.ElementTree as ET
 
 import numpy as np
 from PIL import Image
-import requests
 
 TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parent
@@ -45,7 +43,6 @@ for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
 from _gui_common import (
     TILE_PROVIDERS as BASEMAP_PROVIDERS,
     TILE_SIZE,
-    USER_AGENT,
     decode_terrarium_rgb,
     fetch_cached_tile,
     get_tile_session,

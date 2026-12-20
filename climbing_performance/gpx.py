@@ -5,7 +5,6 @@ from datetime import datetime, timedelta
 from functools import cached_property
 import gzip
 from pathlib import Path
-from typing import Iterable
 import math
 import xml.etree.ElementTree as ET
 
@@ -248,14 +247,6 @@ def _interpolate_internal_missing_times(points: list[TrackPoint]) -> list[TrackP
             updated[missing_index] = replace(point, time=estimated_time)
 
     return updated
-
-def dem_anchor_samples(route: GPXRoute, every_n: int = 30) -> dict[datetime, TrackPoint]:
-    step = max(1, int(every_n))
-    return {
-        point.time: point
-        for point in route.points[::step]
-        if point.time is not None
-    }
 
 
 def build_route_segments(points: list[TrackPoint]) -> list[RouteSegment]:
