@@ -63,6 +63,8 @@ def _select_weather_url(start_date: str, end_date: str, source: str) -> str:
     if selected_source == "archive":
         return OPEN_METEO_ARCHIVE_URL
 
+    raise ValueError(f"Unsupported weather source: {selected_source!r}")
+
 def _parse_open_meteo_time(value: str, utc_offset_seconds: int) -> datetime:
     tz = timezone(timedelta(seconds=utc_offset_seconds))
     return datetime.fromisoformat(value).replace(tzinfo=tz)
@@ -137,6 +139,14 @@ def fetch_hourly_weather(
     samples: list[WeatherSample] = []
 
     for i, time_str in enumerate(times):
+        t_val = temperatures[i]
+        h_val = humidities[i]
+        ws_val = wind_speeds[i]
+        wd_val = wind_directions[i]
+        p_val = pressures[i]
+        if any(v is None for v in (t_val, h_val, ws_val, wd_val, p_val)):
+            continue
+
         gust_value = None
         if wind_gusts is not None and i < len(wind_gusts):
             if wind_gusts[i] is not None:
@@ -145,14 +155,17 @@ def fetch_hourly_weather(
         samples.append(
             WeatherSample(
                 time=_parse_open_meteo_time(time_str, utc_offset_seconds),
-                temperature_c=float(temperatures[i]),
-                relative_humidity_pct=float(humidities[i]),
-                wind_speed_m_s=float(wind_speeds[i]),
-                wind_direction_deg=float(wind_directions[i]),
+                temperature_c=float(t_val),
+                relative_humidity_pct=float(h_val),
+                wind_speed_m_s=float(ws_val),
+                wind_direction_deg=float(wd_val),
                 wind_gusts_m_s=gust_value,
-                surface_pressure_hpa=float(pressures[i]),
+                surface_pressure_hpa=float(p_val),
             )
         )
+
+    if not samples:
+        raise WeatherAPIError("Weather API returned no complete hourly samples.")
 
     return samples
 

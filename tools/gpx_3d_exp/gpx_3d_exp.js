@@ -81,6 +81,7 @@
   const gradeStepEl = document.getElementById("gradeStep");
   const basemapEl = document.getElementById("basemap");
   const terrain3dEl = document.getElementById("terrain3d");
+  const windAnim3dEl = document.getElementById("windAnim3d");
   const roadWidthEl = document.getElementById("roadWidth");
   const zScaleEl = document.getElementById("zScale");
 
@@ -116,6 +117,7 @@
       gradeStepM: Math.max(10, parseFloat(gradeStepEl.value) || 100),
       basemap: basemapEl.value,
       terrain3d: terrain3dEl ? Boolean(terrain3dEl.checked) : true,
+      showWind: windAnim3dEl ? Boolean(windAnim3dEl.checked) : false,
       roadWidthM: Math.max(0.5, parseFloat(roadWidthEl.value) || 8),
       zScale: Math.max(0.1, parseFloat(zScaleEl.value) || 1),
       cropRangeKm: currentRoute ? getCropRangeKm() : null,
@@ -132,6 +134,7 @@
     onStatus: showToast,
     options: readOptions(),
   });
+  viewport.setWindField({ speedMS: 5.5, directionDeg: 270, terrainCover: true });
 
   function syncOptions() {
     updateSliderFill();
@@ -212,7 +215,7 @@
     syncOptions();
   });
 
-  [renderTypeEl, colorByEl, gradeStepEl, basemapEl, terrain3dEl, roadWidthEl, zScaleEl]
+  [renderTypeEl, colorByEl, gradeStepEl, basemapEl, terrain3dEl, windAnim3dEl, roadWidthEl, zScaleEl]
     .filter(Boolean)
     .forEach((el) => el.addEventListener("change", syncOptions));
 
@@ -258,6 +261,10 @@
     else if (key === "f") viewport.flipView180();
     else if (key === "e") exportCroppedGpx();
     else if (key === "m") viewport.toggleBasemap();
+    else if (key === "w") {
+      const active = viewport.toggleWind();
+      if (windAnim3dEl) windAnim3dEl.checked = active;
+    }
   });
 
   // Auto-load ?gpx=... if provided by launcher

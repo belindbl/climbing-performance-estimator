@@ -49,6 +49,16 @@ from .gpx_compare import (
     load_gpx_text,
     segment_stats,
 )
+from .attacks import (
+    AttackEvent,
+    AttackThresholds,
+    SamplingDiagnostics,
+    TelemetrySeries,
+    compute_telemetry_series,
+    detect_attacks,
+    peak_effort_windows,
+    telemetry_payload,
+)
 
 __all__ = [
     "Rider",
@@ -94,4 +104,12 @@ __all__ = [
     "load_gpx_file",
     "load_gpx_text",
     "segment_stats",
+    "AttackEvent",
+    "AttackThresholds",
+    "SamplingDiagnostics",
+    "TelemetrySeries",
+    "compute_telemetry_series",
+    "detect_attacks",
+    "peak_effort_windows",
+    "telemetry_payload",
 ]

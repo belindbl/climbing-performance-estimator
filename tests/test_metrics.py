@@ -80,10 +80,13 @@ def test_estimate_power_components_returns_expected_keys():
     assert result["power_gravity_w"] > 0
     assert result["power_rolling_w"] > 0
     assert result["power_aero_w"] > 0
-    assert result["total_power_w"] == pytest.approx(
+    assert result["power_wheel_w"] == pytest.approx(
         result["power_gravity_w"] +
         result["power_rolling_w"] +
         result["power_aero_w"]
+    )
+    assert result["total_power_w"] == pytest.approx(
+        result["power_wheel_w"] / result["drivetrain_efficiency"]
     )
 
 
@@ -195,8 +198,25 @@ def test_gravity_power_matches_hand_calculation():
 
     result = estimate_power_components(rider, bike, climb, air_density_kg_m3=1.225)
 
-    expected_gravity = (70.0 + 8.0) * 9.81 * (600.0 / 1800.0)
+    expected_gravity = (70.0 + 8.0) * 9.80665 * (600.0 / 1800.0)
     assert result["power_gravity_w"] == pytest.approx(expected_gravity)
+
+
+def test_aero_power_uses_v_air_abs_v_air_times_v_road():
+    rider = Rider(mass_kg=65.0)
+    bike = Bike(
+        mass_kg=7.5,
+        drag_coefficient=0.60,
+        frontal_area_m2=0.50,
+        rolling_resistance_coefficient=0.004,
+    )
+    climb = Climb(distance_m=1000.0, elevation_gain_m=0.0, time_s=200.0, avg_altitude_m=0.0)
+    # v_road = 5.0 m/s, headwind = +5.0 m/s -> v_air = 10.0 m/s -> P_aero = 0.5 * 1.2 * 0.3 * 10 * 10 * 5 = 90 W
+    head = estimate_power_components(rider, bike, climb, headwind_m_s=5.0, air_density_kg_m3=1.2)
+    assert head["power_aero_w"] == pytest.approx(90.0)
+    # Strong tailwind = -8.0 m/s -> v_air = -3.0 m/s -> P_aero = 0.5 * 1.2 * 0.3 * (-3) * 3 * 5 = -8.1 W
+    tail = estimate_power_components(rider, bike, climb, headwind_m_s=-8.0, air_density_kg_m3=1.2)
+    assert tail["power_aero_w"] == pytest.approx(-8.1)
 
 def test_summarise_full_performance_contains_aslp_metrics():
     rider = Rider(mass_kg=70.0)

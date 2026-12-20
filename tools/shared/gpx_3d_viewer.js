@@ -55,6 +55,14 @@
 
   const TERRAIN_SEGMENTS = 128;
   const TRAIL_TERRAIN_LIFT_M = 2.5;
+  const UPWIND_SECTOR_OFFSETS_DEG = [-15, -7.5, 0, 7.5, 15];
+  const UPWIND_SECTOR_WEIGHTS = [0.15, 0.2, 0.3, 0.2, 0.15];
+  const UPWIND_DISTANCES_M = [30, 60, 100, 160, 250, 400, 650, 1000];
+  const TERRAIN_WIND_MIN_EXPOSURE = 0.25;
+  const TERRAIN_WIND_REF_HORIZON_DEG = 18.0;
+  const TERRAIN_WIND_EXPONENT = 1.3;
+  const WIND_STREAMLINE_COUNT = 120;
+  const WIND_TRAIL_SEGMENTS = 5;
 
   function decodeTerrariumCanvas(canvas) {
     const w = canvas.width;
@@ -85,6 +93,132 @@
     const top = e00 + (e10 - e00) * tx;
     const bot = e01 + (e11 - e01) * tx;
     return top + (bot - top) * ty;
+  }
+
+  function sampleDemBilinearInBounds(dem, lat, lon) {
+    if (!dem || !dem.elevs) return null;
+    if (lat < dem.southLat || lat > dem.northLat || lon < dem.westLon || lon > dem.eastLon) {
+      return null;
+    }
+    const v = sampleDemBilinear(dem, lat, lon);
+    return Number.isFinite(v) ? v : null;
+  }
+
+  function horizonAngleToExposure(
+    sxDeg,
+    minExposure = TERRAIN_WIND_MIN_EXPOSURE,
+    refAngleDeg = TERRAIN_WIND_REF_HORIZON_DEG,
+    exponent = TERRAIN_WIND_EXPONENT
+  ) {
+    if (!Number.isFinite(sxDeg) || sxDeg <= 0) return 1.0;
+    const decay = Math.exp(-Math.pow(sxDeg / refAngleDeg, exponent));
+    return minExposure + (1.0 - minExposure) * decay;
+  }
+
+  function computeUpwindTerrainExposure(dem, lat, lon, windFromDeg) {
+    const originEle = sampleDemBilinearInBounds(dem, lat, lon);
+    if (originEle === null) {
+      return { upwindHorizonDeg: 0, exposure: 1.0, validSamples: 0 };
+    }
+    const cosLat = Math.max(1e-6, Math.cos((lat * Math.PI) / 180));
+    const radToDeg = 180 / Math.PI;
+    let weightedSx = 0;
+    let weightSum = 0;
+    let validSamples = 0;
+
+    for (let r = 0; r < UPWIND_SECTOR_OFFSETS_DEG.length; r++) {
+      const azRad = (((windFromDeg + UPWIND_SECTOR_OFFSETS_DEG[r]) % 360) * Math.PI) / 180;
+      const dNorth = Math.cos(azRad);
+      const dEast = Math.sin(azRad);
+      let rayMaxDeg = -90;
+      let hasSample = false;
+
+      for (let k = 0; k < UPWIND_DISTANCES_M.length; k++) {
+        const distM = UPWIND_DISTANCES_M[k];
+        const sLat = lat + (dNorth * distM / EARTH_RADIUS_M) * radToDeg;
+        const sLon = lon + (dEast * distM / (EARTH_RADIUS_M * cosLat)) * radToDeg;
+        const ele = sampleDemBilinearInBounds(dem, sLat, sLon);
+        if (ele === null) continue;
+        const angDeg = Math.atan2(ele - originEle, distM) * radToDeg;
+        if (angDeg > rayMaxDeg) rayMaxDeg = angDeg;
+        hasSample = true;
+        validSamples++;
+      }
+
+      if (hasSample) {
+        const w = UPWIND_SECTOR_WEIGHTS[r];
+        weightedSx += w * rayMaxDeg;
+        weightSum += w;
+      }
+    }
+
+    if (weightSum <= 0) {
+      return { upwindHorizonDeg: 0, exposure: 1.0, validSamples: 0 };
+    }
+    const sxDeg = weightedSx / weightSum;
+    return {
+      upwindHorizonDeg: sxDeg,
+      exposure: horizonAngleToExposure(sxDeg),
+      validSamples,
+    };
+  }
+
+  async function fetchDemGridForPoints(points) {
+    if (!points || points.length < 2) return null;
+    let minLat = Infinity, maxLat = -Infinity;
+    let minLon = Infinity, maxLon = -Infinity;
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      if (p.lat < minLat) minLat = p.lat;
+      if (p.lat > maxLat) maxLat = p.lat;
+      if (p.lon < minLon) minLon = p.lon;
+      if (p.lon > maxLon) maxLon = p.lon;
+    }
+    if (!Number.isFinite(minLat) || !Number.isFinite(minLon)) return null;
+    const pad = 0.25;
+    const latSpan = Math.max(maxLat - minLat, 0.005);
+    const lonSpan = Math.max(maxLon - minLon, 0.005);
+    const qMinLat = minLat - latSpan * pad;
+    const qMaxLat = maxLat + latSpan * pad;
+    const qMinLon = minLon - lonSpan * pad;
+    const qMaxLon = maxLon + lonSpan * pad;
+    const { z, x0, x1, y0, y1 } = chooseZoom(qMinLat, qMaxLat, qMinLon, qMaxLon, BASEMAP_META.dem.maxZoom);
+    const cols = x1 - x0 + 1;
+    const rows = y1 - y0 + 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = cols * TILE_SIZE;
+    canvas.height = rows * TILE_SIZE;
+    const ctx = canvas.getContext("2d");
+
+    const loads = [];
+    for (let tx = x0; tx <= x1; tx++) {
+      for (let ty = y0; ty <= y1; ty++) {
+        loads.push(
+          new Promise((resolve) => {
+            const img = new Image();
+            img.crossOrigin = "anonymous";
+            img.onload = () => {
+              ctx.drawImage(img, (tx - x0) * TILE_SIZE, (ty - y0) * TILE_SIZE);
+              resolve(true);
+            };
+            img.onerror = () => resolve(false);
+            img.src = `/api/tiles/dem/${z}/${tx}/${ty}.png`;
+          })
+        );
+      }
+    }
+    const results = await Promise.all(loads);
+    if (results.filter(Boolean).length === 0) return null;
+    const decoded = decodeTerrariumCanvas(canvas);
+    return Object.assign(decoded, {
+      z,
+      x0,
+      y0,
+      westLon: tileXToLon(x0, z),
+      eastLon: tileXToLon(x1 + 1, z),
+      northLat: tileYToLat(y0, z),
+      southLat: tileYToLat(y1 + 1, z),
+    });
   }
 
   function buildShadedDemCanvas(dem, minEle, maxEle) {
@@ -499,6 +633,7 @@
       this.legendTicksEl = config.legendTicksEl || null;
       this.attributionEl = config.attributionEl || null;
       this.onStatus = typeof config.onStatus === "function" ? config.onStatus : () => {};
+      this.onDemReady = typeof config.onDemReady === "function" ? config.onDemReady : null;
       this.shouldSuppressPan = typeof config.shouldSuppressPan === "function" ? config.shouldSuppressPan : null;
 
       this.options = Object.assign(
@@ -508,6 +643,7 @@
           gradeStepM: 100,
           basemap: "osm",
           terrain3d: true,
+          showWind: false,
           roadWidthM: 8,
           zScale: 1,
           showStartEndMarkers: true,
@@ -517,6 +653,26 @@
         },
         config.options || {}
       );
+
+      this.windField = {
+        speedMS: 0,
+        directionDeg: 270,
+        terrainCover: true,
+      };
+      this._windState = null;
+      this._lastAnimMs = 0;
+
+      // Smooth TV-helicopter rider follow camera with climb-aware zoom limits
+      this.onFollowChange = typeof config.onFollowChange === "function" ? config.onFollowChange : null;
+      this._follow = {
+        enabled: false,
+        mode: "fixed", // "fixed" (helicopter bearing) | "chase" (damped behind rider)
+        distanceM: 320,
+        pitch: -0.52,
+        rawTarget: null,
+        smoothedTarget: null,
+        headingRad: null,
+      };
 
       this.points = null;
       this.enu = null;
@@ -571,6 +727,8 @@
       this.routeGroup = new THREE.Group();
       this.overlayGroup = new THREE.Group();
       this.riderMarkersGroup = new THREE.Group();
+      this.windGroup = new THREE.Group();
+      this.windGroup.visible = false;
       this._riderMarkerPool = new Map();
 
       this._pivotIndicator = new THREE.Mesh(
@@ -591,6 +749,7 @@
         this.routeGroup,
         this.overlayGroup,
         this.riderMarkersGroup,
+        this.windGroup,
         this._pivotIndicator
       );
 
@@ -632,6 +791,7 @@
       this._rebuildRouteGeometry();
       this._rebuildOverlay();
       this._rebuildBasemap();
+      this._rebuildWindSystem();
 
       if (settings.resetCamera !== false) {
         this.setNorthUpOblique();
@@ -666,8 +826,216 @@
         this._rebuildBasemap();
       }
 
+      if (prev.showWind !== this.options.showWind) {
+        this._syncWindVisibility();
+      }
       this._rebuildRouteGeometry();
       this._rebuildOverlay();
+    }
+
+    getDemGrid() {
+      return this._demCache;
+    }
+
+    setWindField(field) {
+      if (!field) return;
+      if (Number.isFinite(Number(field.speedMS))) {
+        this.windField.speedMS = Math.max(0, Number(field.speedMS));
+      }
+      if (Number.isFinite(Number(field.directionDeg))) {
+        this.windField.directionDeg = ((Number(field.directionDeg) % 360) + 360) % 360;
+      }
+      if (field.terrainCover !== undefined) {
+        this.windField.terrainCover = Boolean(field.terrainCover);
+      }
+      this._syncWindVisibility();
+    }
+
+    toggleWind() {
+      this.options.showWind = !this.options.showWind;
+      this._syncWindVisibility();
+      this.onStatus(`Wind animation ${this.options.showWind ? "on" : "off"}`);
+      return this.options.showWind;
+    }
+
+    _syncWindVisibility() {
+      if (!this.windGroup) return;
+      const active = Boolean(this.options.showWind) && Boolean(this.enu) && this.windField.speedMS > 0.05;
+      this.windGroup.visible = active;
+      if (active && !this._windState) {
+        this._rebuildWindSystem();
+      }
+    }
+
+    _rebuildWindSystem() {
+      disposeGroup(this.windGroup);
+      this._windState = null;
+      if (!this.enu) return;
+
+      const bc = computeBoundingCircleXZ(this.enu.xs, this.enu.zs);
+      const radius = Math.max(bc.radius * 1.28, 280);
+      const totalSegs = WIND_STREAMLINE_COUNT * WIND_TRAIL_SEGMENTS;
+      const positions = new Float32Array(totalSegs * 2 * 3);
+      const colors = new Float32Array(totalSegs * 2 * 3);
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+      geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+      const mat = new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.44,
+        depthWrite: false,
+      });
+      const lines = new THREE.LineSegments(geom, mat);
+      lines.frustumCulled = false;
+      this.windGroup.add(lines);
+
+      const particles = [];
+      for (let i = 0; i < WIND_STREAMLINE_COUNT; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const r = Math.sqrt(Math.random()) * radius;
+        const life = 2.6 + Math.random() * 2.2;
+        particles.push({
+          x: bc.cx + Math.cos(angle) * r,
+          z: bc.cz + Math.sin(angle) * r,
+          heightOffset: 16 + Math.random() * 72,
+          age: Math.random() * life,
+          life,
+          speedJitter: 0.8 + Math.random() * 0.4,
+          exposure: 1.0,
+          exposureTimer: Math.random() * 0.6,
+        });
+      }
+
+      this._windState = {
+        cx: bc.cx,
+        cz: bc.cz,
+        radius,
+        positions,
+        colors,
+        geom,
+        particles,
+      };
+      this._syncWindVisibility();
+    }
+
+    _updateWindAnimation(dtS) {
+      if (!this.windGroup || !this.windGroup.visible || !this._windState || !this.enu) return;
+      const ws = this._windState;
+      const speedMS = this.windField.speedMS;
+      if (speedMS <= 0.05) return;
+
+      // Meteorological wind direction is "from"; particles blow toward (dir + 180) deg.
+      const windToRad = (((this.windField.directionDeg + 180) % 360) * Math.PI) / 180;
+      const dirX = Math.sin(windToRad);
+      const dirZ = -Math.cos(windToRad);
+      const perpX = -dirZ;
+      const perpZ = dirX;
+
+      const span = this.getSceneSpan();
+      // Visual drift speed scales gently with wind speed & scene span so animation is readable at all climb sizes
+      const visualSpeed = Math.max(span * 0.025, 18) * Math.min(2.6, 0.45 + speedMS * 0.16);
+      const baseStreakLen = Math.max(span * 0.045, 32) * Math.min(1.8, 0.65 + speedMS * 0.08);
+      const radToDeg = 180 / Math.PI;
+      const hasDemShelter = Boolean(this.windField.terrainCover && this._demCache);
+      const baseYFallback = this.enu.spanY * 0.35;
+
+      const posArr = ws.positions;
+      const colArr = ws.colors;
+      let vIdx = 0;
+
+      for (let i = 0; i < ws.particles.length; i++) {
+        const p = ws.particles[i];
+        p.age += dtS;
+        p.exposureTimer -= dtS;
+
+        if (hasDemShelter && p.exposureTimer <= 0) {
+          p.exposureTimer = 0.45;
+          const lon = this.enu.centerLon + (p.x * radToDeg) / (EARTH_RADIUS_M * this.enu.cosLat);
+          const lat = this.enu.centerLat - (p.z * radToDeg) / EARTH_RADIUS_M;
+          p.exposure = computeUpwindTerrainExposure(
+            this._demCache,
+            lat,
+            lon,
+            this.windField.directionDeg
+          ).exposure;
+        } else if (!hasDemShelter) {
+          p.exposure = 1.0;
+        }
+
+        const localSpeed = visualSpeed * p.speedJitter * (0.45 + 0.55 * p.exposure);
+        p.x += dirX * localSpeed * dtS;
+        p.z += dirZ * localSpeed * dtS;
+
+        const dxC = p.x - ws.cx;
+        const dzC = p.z - ws.cz;
+        const outOfBounds = dxC * dxC + dzC * dzC > ws.radius * ws.radius * 1.1;
+        if (p.age >= p.life || outOfBounds) {
+          if (outOfBounds && p.age < p.life) {
+            // Wrap smoothly to the upwind edge along the same lateral lane
+            const lateral = (Math.random() * 2 - 1) * ws.radius * 0.92;
+            const along = -Math.sqrt(Math.max(0, ws.radius * ws.radius - lateral * lateral));
+            p.x = ws.cx + dirX * along + perpX * lateral;
+            p.z = ws.cz + dirZ * along + perpZ * lateral;
+          } else {
+            // Respawn uniformly across the entire route disk so full segment stays covered
+            const angle = Math.random() * Math.PI * 2;
+            const r = Math.sqrt(Math.random()) * ws.radius;
+            p.x = ws.cx + Math.cos(angle) * r;
+            p.z = ws.cz + Math.sin(angle) * r;
+          }
+          p.age = 0;
+          p.life = 2.6 + Math.random() * 2.2;
+          p.exposureTimer = 0;
+        }
+
+        const lifePhase = Math.sin(Math.PI * Math.max(0, Math.min(1, p.age / p.life)));
+        const streakLen = baseStreakLen * (0.55 + 0.45 * p.exposure);
+        const segLen = streakLen / WIND_TRAIL_SEGMENTS;
+        const intensity = lifePhase * (0.35 + 0.65 * p.exposure);
+
+        // Pale cyan-ice color (soft & non-intrusive on both light OSM and dark satellite/DEM)
+        const baseR = 0.64 * intensity;
+        const baseG = 0.84 * intensity;
+        const baseB = 1.0 * intensity;
+
+        for (let s = 0; s < WIND_TRAIL_SEGMENTS; s++) {
+          const t0 = s / WIND_TRAIL_SEGMENTS;
+          const t1 = (s + 1) / WIND_TRAIL_SEGMENTS;
+          const x0 = p.x - dirX * (s * segLen);
+          const z0 = p.z - dirZ * (s * segLen);
+          const x1 = p.x - dirX * ((s + 1) * segLen);
+          const z1 = p.z - dirZ * ((s + 1) * segLen);
+
+          const g0 = this._terrainHeightAtWorldXZ(x0, z0);
+          const g1 = this._terrainHeightAtWorldXZ(x1, z1);
+          const y0 = (g0 !== null ? g0 : baseYFallback) + p.heightOffset;
+          const y1 = (g1 !== null ? g1 : baseYFallback) + p.heightOffset;
+
+          // Taper brightness: subtle tip -> bright near head -> smooth fade to 0 at tail
+          const w0 = (1 - t0) * (s === 0 ? 0.75 : 1.0);
+          const w1 = 1 - t1;
+
+          posArr[vIdx] = x0;
+          posArr[vIdx + 1] = y0;
+          posArr[vIdx + 2] = z0;
+          colArr[vIdx] = baseR * w0;
+          colArr[vIdx + 1] = baseG * w0;
+          colArr[vIdx + 2] = baseB * w0;
+          vIdx += 3;
+
+          posArr[vIdx] = x1;
+          posArr[vIdx + 1] = y1;
+          posArr[vIdx + 2] = z1;
+          colArr[vIdx] = baseR * w1;
+          colArr[vIdx + 1] = baseG * w1;
+          colArr[vIdx + 2] = baseB * w1;
+          vIdx += 3;
+        }
+      }
+
+      ws.geom.attributes.position.needsUpdate = true;
+      ws.geom.attributes.color.needsUpdate = true;
     }
 
     _usesTerrain3d() {
@@ -894,6 +1262,86 @@
       return { point: pt, hitSurface: false };
     }
 
+    getFollowDistanceBounds() {
+      const span = this.getSceneSpan();
+      // Min 90 m avoids blocky 30 m DEM triangles / z17 sat pixels; max scales to climb span (capped at 2.2 km)
+      const minDist = 90;
+      const maxDist = Math.round(Math.min(Math.max(span * 0.85, 650), 2200));
+      const defaultDist = Math.round(Math.max(minDist + 40, Math.min(maxDist * 0.42, 340)));
+      return { minDist, maxDist, defaultDist };
+    }
+
+    setFollowCamera(cfg) {
+      if (!cfg) return;
+      const bounds = this.getFollowDistanceBounds();
+      const wasEnabled = this._follow.enabled;
+      if (cfg.enabled !== undefined) {
+        this._follow.enabled = Boolean(cfg.enabled);
+      }
+      if (cfg.mode === "fixed" || cfg.mode === "chase") {
+        this._follow.mode = cfg.mode;
+      }
+      if (Number.isFinite(Number(cfg.distanceM))) {
+        this._follow.distanceM = Math.max(bounds.minDist, Math.min(bounds.maxDist, Number(cfg.distanceM)));
+      }
+      if (Number.isFinite(Number(cfg.headingDeg))) {
+        this._follow.headingRad = (Number(cfg.headingDeg) * Math.PI) / 180;
+      }
+      if (cfg.lat !== undefined && cfg.lon !== undefined && this.enu) {
+        const pt = this.projectLatLonToWorld(cfg.lat, cfg.lon, cfg.ele);
+        if (pt) {
+          this._follow.rawTarget = pt;
+          if (!this._follow.smoothedTarget || !wasEnabled) {
+            this._follow.smoothedTarget = pt.clone();
+          }
+        }
+      }
+      if (this._follow.enabled && !wasEnabled && this._follow.smoothedTarget) {
+        this.camState.pitch = Math.max(-1.25, Math.min(-0.22, this.camState.pitch));
+        this._follow.pitch = this.camState.pitch;
+        this._positionCameraOnFollowTarget();
+      }
+    }
+
+    _positionCameraOnFollowTarget() {
+      const target = this._follow.smoothedTarget;
+      if (!target) return;
+      const dist = this._follow.distanceM;
+      const fwd = this._getForwardVec();
+      const camPos = target.clone().addScaledVector(fwd, -dist);
+      const groundY = this._terrainHeightAtWorldXZ(camPos.x, camPos.z);
+      if (groundY !== null && camPos.y < groundY + 18.0) {
+        camPos.y = groundY + 18.0;
+      }
+      this.camState.pos.copy(camPos);
+      this._lastSurfaceDist = dist;
+      this._applyCameraState();
+    }
+
+    _updateFollowCamera(dtS) {
+      if (!this._follow.enabled || !this._follow.rawTarget || !this.enu) return;
+      if (!this._follow.smoothedTarget) {
+        this._follow.smoothedTarget = this._follow.rawTarget.clone();
+      } else {
+        const alpha = 1 - Math.exp(-dtS * 4.2);
+        this._follow.smoothedTarget.lerp(this._follow.rawTarget, alpha);
+      }
+
+      if (this._follow.mode === "chase" && this._follow.headingRad !== null && this._dragMode !== "orbit") {
+        const desiredYaw = this._follow.headingRad - 0.35;
+        let diff = desiredYaw - this.camState.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.camState.yaw += diff * (1 - Math.exp(-dtS * 1.1));
+      }
+
+      if (this._dragMode === "orbit") {
+        this._orbitPivot = this._follow.smoothedTarget.clone();
+        return;
+      }
+      this._positionCameraOnFollowTarget();
+    }
+
     _bindCameraControls() {
       const domEl = this.renderer.domElement;
       const worldUp = new THREE.Vector3(0, 1, 0);
@@ -907,6 +1355,10 @@
           if (this.shouldSuppressPan && this.shouldSuppressPan(e)) {
             return;
           }
+          if (this._follow.enabled) {
+            this._follow.enabled = false;
+            if (this.onFollowChange) this.onFollowChange({ enabled: false, distanceM: this._follow.distanceM });
+          }
           const picked = this._pickSurfacePoint(e.clientX, e.clientY);
           this._dragMode = "pan";
           this._panAnchor = picked.point.clone();
@@ -916,9 +1368,12 @@
           domEl.style.cursor = "grabbing";
         } else if (e.button === 1 || e.button === 2) {
           e.preventDefault();
-          const picked = this._pickSurfacePoint(e.clientX, e.clientY);
+          const pivotPt =
+            this._follow.enabled && this._follow.smoothedTarget
+              ? this._follow.smoothedTarget.clone()
+              : this._pickSurfacePoint(e.clientX, e.clientY).point.clone();
           this._dragMode = "orbit";
-          this._orbitPivot = picked.point.clone();
+          this._orbitPivot = pivotPt;
           if (this._pivotIndicator) {
             this._pivotIndicator.position.copy(this._orbitPivot);
             this._pivotIndicator.visible = true;
@@ -1025,12 +1480,13 @@
         domEl.style.cursor = "";
       };
       this._onWheel = (e) => {
+        if (!e.ctrlKey && !e.shiftKey) return;
         e.preventDefault();
         const rawDelta =
           e.shiftKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
         if (rawDelta === 0) return;
         const ticks = Math.max(-3, Math.min(3, rawDelta / 100));
-        if (e.shiftKey) {
+        if (e.shiftKey && !e.ctrlKey) {
           const refDist = Math.max(
             this._lastSurfaceDist || Math.abs(this.camState.pos.y - this.camState.focusY),
             this.camState.sceneSpan * 0.03,
@@ -1041,25 +1497,13 @@
           return;
         }
 
-        const picked = this._pickSurfacePoint(e.clientX, e.clientY);
-        const toTarget = picked.point.clone().sub(this.camState.pos);
-        const dist = toTarget.length();
-        if (dist > 1e-3) {
-          const maxZoomOut = Math.max(this.camState.sceneSpan * 12, 12000);
-          let move = -ticks * dist * 0.14;
-          if (move > 0) {
-            move = Math.min(move, Math.max(0, dist - 5));
-          } else {
-            move = Math.max(move, dist - maxZoomOut);
-          }
-          this.camState.pos.addScaledVector(toTarget.divideScalar(dist), move);
-          const groundY = this._terrainHeightAtWorldXZ(this.camState.pos.x, this.camState.pos.z);
-          if (groundY !== null && this.camState.pos.y < groundY + 3.0) {
-            this.camState.pos.y = groundY + 3.0;
-          }
-          this._lastSurfaceDist = Math.max(5, dist - move);
+        if (this._follow.enabled) {
+          this._zoomFollow(ticks);
+          return;
         }
-        this._applyCameraState();
+
+        const picked = this._pickSurfacePoint(e.clientX, e.clientY);
+        this._zoomTowardPoint(picked.point, ticks);
       };
 
       domEl.addEventListener("contextmenu", this._onContextMenu);
@@ -1068,6 +1512,50 @@
       domEl.addEventListener("wheel", this._onWheel, { passive: false });
       window.addEventListener("mousemove", this._onMouseMove);
       window.addEventListener("mouseup", this._onMouseUp);
+    }
+
+    _zoomFollow(ticks) {
+      const bounds = this.getFollowDistanceBounds();
+      const factor = Math.pow(1.12, ticks);
+      this._follow.distanceM = Math.max(
+        bounds.minDist,
+        Math.min(bounds.maxDist, this._follow.distanceM * factor)
+      );
+      this._positionCameraOnFollowTarget();
+      if (this.onFollowChange) {
+        this.onFollowChange({ enabled: true, distanceM: Math.round(this._follow.distanceM) });
+      }
+    }
+
+    _zoomTowardPoint(targetPoint, ticks) {
+      const toTarget = targetPoint.clone().sub(this.camState.pos);
+      const dist = toTarget.length();
+      if (dist > 1e-3) {
+        const maxZoomOut = Math.max(this.camState.sceneSpan * 12, 12000);
+        let move = -ticks * dist * 0.14;
+        if (move > 0) {
+          move = Math.min(move, Math.max(0, dist - 5));
+        } else {
+          move = Math.max(move, dist - maxZoomOut);
+        }
+        this.camState.pos.addScaledVector(toTarget.divideScalar(dist), move);
+        const groundY = this._terrainHeightAtWorldXZ(this.camState.pos.x, this.camState.pos.z);
+        if (groundY !== null && this.camState.pos.y < groundY + 3.0) {
+          this.camState.pos.y = groundY + 3.0;
+        }
+        this._lastSurfaceDist = Math.max(5, dist - move);
+      }
+      this._applyCameraState();
+    }
+
+    zoomByStep(ticks) {
+      if (this._follow.enabled) {
+        this._zoomFollow(ticks);
+        return;
+      }
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      const picked = this._pickSurfacePoint(rect.left + rect.width * 0.5, rect.top + rect.height * 0.5);
+      this._zoomTowardPoint(picked.point, ticks);
     }
 
     setNorthUpOblique() {
@@ -1238,6 +1726,8 @@
       disposeGroup(this.routeGroup);
       disposeGroup(this.overlayGroup);
       disposeGroup(this.riderMarkersGroup);
+      disposeGroup(this.windGroup);
+      this._windState = null;
       this._riderMarkerPool.clear();
       if (this._pivotIndicator) {
         if (this._pivotIndicator.geometry) this._pivotIndicator.geometry.dispose();
@@ -1315,6 +1805,11 @@
     _animate() {
       if (this._disposed) return;
       this.animationFrame = requestAnimationFrame(() => this._animate());
+      const now = performance.now();
+      const dtS = this._lastAnimMs > 0 ? Math.min(0.08, (now - this._lastAnimMs) / 1000) : 0.016;
+      this._lastAnimMs = now;
+      this._updateFollowCamera(dtS);
+      this._updateWindAnimation(dtS);
       this._updateScreenScaledMarkers();
       this.renderer.render(this.scene, this.camera);
     }
@@ -1597,6 +2092,9 @@
       });
       this._demCache = dem;
       this._demCacheKey = key;
+      if (this.onDemReady) {
+        this.onDemReady(dem);
+      }
       return dem;
     }
 
@@ -1909,6 +2407,10 @@
     buildRibbonGeometry,
     buildCurtainGeometry,
     disposeGroup,
+    sampleDemBilinear,
+    horizonAngleToExposure,
+    computeUpwindTerrainExposure,
+    fetchDemGridForPoints,
     Route3DViewport,
   };
 })(window);

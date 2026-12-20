@@ -1,0 +1,696 @@
+:root {
+  --bg-app: #0b0f14;
+  --panel: #131a22;
+  --panel-2: #19222d;
+  --line: #273444;
+  --ink: #f1f5f9;
+  --muted: #94a3b8;
+  --accent: #facc15;
+  --accent-2: #38bdf8;
+  --glass: rgba(11, 16, 23, 0.84);
+  --glass-border: rgba(255, 255, 255, 0.14);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-app);
+  color: var(--ink);
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+body.obs-mode {
+  background: transparent;
+  overflow: hidden;
+}
+
+body.obs-mode .studio-shell {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  padding: 0;
+}
+
+body.obs-mode .producer-deck,
+body.obs-mode .studio-topbar,
+body.obs-mode .safe-guides {
+  display: none !important;
+}
+
+body.obs-mode .stage-frame {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.studio-shell {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+}
+
+.studio-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.studio-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.studio-badge {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 3px 7px;
+  border-radius: 3px;
+  background: var(--accent);
+  color: #0b0f14;
+}
+
+.studio-brand h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.studio-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.studio-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.stage-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: radial-gradient(circle at 50% 35%, #16202c 0%, #0b0f14 75%);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.stage-frame {
+  position: relative;
+  width: 100%;
+  max-width: min(100%, calc((100vh - 96px) * 16 / 9));
+  aspect-ratio: 16 / 9;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  background: #0d131b;
+}
+
+.stage-frame.bg-transparent {
+  background:
+    linear-gradient(45deg, #1a232e 25%, transparent 25%),
+    linear-gradient(-45deg, #1a232e 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #1a232e 75%),
+    linear-gradient(-45deg, transparent 75%, #1a232e 75%);
+  background-size: 24px 24px;
+  background-position: 0 0, 0 12px, 12px -12px, -12px 0;
+  background-color: #111821;
+}
+
+body.obs-mode .stage-frame.bg-transparent {
+  background: transparent !important;
+}
+
+.stage-frame.bg-chroma {
+  background: #00b140 !important;
+}
+
+.stage-frame.bg-dark {
+  background: linear-gradient(180deg, #121a24 0%, #0a0f15 100%) !important;
+}
+
+.stage-3d-host {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.stage-3d-host.hidden {
+  display: none;
+}
+
+/* Broadcast TV Safe-Area Guides (3.5% action-safe, 5% title-safe) */
+.safe-guides {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.safe-guides.hidden {
+  display: none;
+}
+
+.safe-action {
+  position: absolute;
+  inset: 3.5%;
+  border: 1px dashed rgba(56, 189, 248, 0.35);
+}
+
+.safe-title {
+  position: absolute;
+  inset: 5%;
+  border: 1px dashed rgba(250, 204, 21, 0.35);
+}
+
+/* Broadcast Overlay Layer Container */
+.gfx-layer {
+  position: absolute;
+  inset: 5%;
+  pointer-events: none;
+  z-index: 10;
+  font-variant-numeric: tabular-nums;
+}
+
+.gfx-bug {
+  position: absolute;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  transition: opacity 280ms ease, transform 280ms ease;
+}
+
+.gfx-bug.hidden-bug {
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+}
+
+/* 1. Top-Left Climb Header Bug */
+.bug-header {
+  top: 0;
+  left: 0;
+  min-width: 320px;
+  max-width: 46%;
+  border-left: 4px solid var(--accent);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.bug-header-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 8px 14px 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.bug-event {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.bug-climb-name {
+  margin: 2px 0 0;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  line-height: 1.15;
+}
+
+.bug-kmtogo {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.bug-kmtogo strong {
+  display: block;
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.bug-kmtogo span {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.bug-header-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.bug-metric {
+  padding: 6px 10px;
+  background: rgba(11, 16, 23, 0.72);
+}
+
+.bug-metric span {
+  display: block;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.bug-metric strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.grade-pill {
+  color: #f8fafc;
+}
+.grade-pill.steep {
+  color: #fb923c;
+}
+.grade-pill.extreme {
+  color: #f87171;
+}
+
+/* 2. Top-Right Wind & Terrain Shelter Bug */
+.bug-wind {
+  top: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-radius: 3px;
+  border-right: 3px solid var(--accent-2);
+}
+
+.wind-compass {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.wind-arrow {
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-bottom: 16px solid var(--accent-2);
+  transform-origin: center 62%;
+  transition: transform 250ms ease;
+}
+
+.wind-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wind-title {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent-2);
+}
+
+.wind-main {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.wind-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* 3. Bottom-Left Lower-Third Telemetry / Comparison Deck */
+.bug-lower-third {
+  bottom: 0;
+  left: 0;
+  min-width: 470px;
+  max-width: 60%;
+  border-radius: 3px;
+  overflow: hidden;
+  border-left: 4px solid var(--accent);
+}
+
+.lt-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.lt-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.lt-row {
+  display: grid;
+  grid-template-columns: 4px minmax(115px, 1.3fr) 92px 76px 76px 72px;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px 7px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.lt-row:last-child {
+  border-bottom: none;
+}
+
+.lt-swatch {
+  width: 4px;
+  height: 28px;
+  border-radius: 0 2px 2px 0;
+}
+
+.lt-rider {
+  min-width: 0;
+}
+
+.lt-rider-name {
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+}
+
+.lt-rider-tag {
+  display: inline-block;
+  margin-top: 2px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+}
+
+.lt-cell {
+  text-align: right;
+}
+
+.lt-cell strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.lt-cell span {
+  display: block;
+  font-size: 9px;
+  color: var(--muted);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.lt-wkg strong {
+  color: var(--accent);
+}
+
+.lt-gap.ahead {
+  color: #4ade80;
+}
+
+.lt-gap.behind {
+  color: #f87171;
+}
+
+.lt-footer {
+  padding: 4px 12px;
+  background: rgba(0, 0, 0, 0.35);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #64748b;
+  display: flex;
+  justify-content: space-between;
+}
+
+/* 4. Bottom-Right Corner Elevation Profile Bug */
+.bug-profile {
+  bottom: 0;
+  right: 0;
+  width: 310px;
+  border-radius: 3px;
+  padding: 8px 10px 6px;
+}
+
+.bug-profile-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.bug-profile-head strong {
+  color: var(--ink);
+  font-size: 11px;
+}
+
+.bug-profile svg {
+  width: 100%;
+  height: 92px;
+  display: block;
+}
+
+/* Producer Control Deck */
+.producer-deck {
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  padding: 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.deck-card {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.deck-card h2 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.deck-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.deck-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.deck-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.deck-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.deck-check input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent-2);
+}
+
+button,
+select,
+input[type="text"],
+input[type="number"],
+.file-btn {
+  height: 30px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: #0f161f;
+  color: var(--ink);
+  font-size: 12px;
+  padding: 0 9px;
+}
+
+button,
+.file-btn {
+  cursor: pointer;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+button:hover,
+.file-btn:hover {
+  border-color: var(--accent-2);
+}
+
+button.primary {
+  background: #1d4ed8;
+  border-color: #2563eb;
+}
+
+button.accent {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0b0f14;
+}
+
+.file-btn input {
+  display: none;
+}
+
+.scrubber-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.scrubber-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.deck-note {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.status-pill {
+  font-size: 11px;
+  color: var(--accent-2);
+}
+
+.track-chip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.track-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 11px;
+}
+
+.track-chip-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.track-chip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.track-chip-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.track-chip button {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 10px;
+}

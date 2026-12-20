@@ -38,3 +38,7 @@ dist/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local data & virtualenvs
+/data/*
+*.venv/

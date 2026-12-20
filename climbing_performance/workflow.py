@@ -8,6 +8,9 @@ from pathlib import Path
 from climbing_performance.gpx import GPXRoute, parse_gpx
 from climbing_performance.aslp import summarise_aslp
 from climbing_performance.metrics import (
+    DEFAULT_DRIVETRAIN_EFFICIENCY,
+    DEFAULT_WIND_HEIGHT_FACTOR,
+    GRAVITY_M_S2,
     air_density_from_weather,
     compute_air_speed,
     compute_gradient,
@@ -129,14 +132,22 @@ def motorcycle_draft_adjustment(
     end_distance_m: float,
     *,
     separation_m: float,
+    aero_multiplier: float = 1.0,
     name: str = "motorcycle_draft",
 ) -> RouteSegmentAdjustment:
-    """Create a route interval adjustment from estimated motorcycle gap in metres."""
+    """Create a route interval adjustment from estimated motorcycle gap in metres.
+
+    ``aero_multiplier`` represents the base rider-position factor (1.0 = solo,
+    0.96 = 1st wheel); the motorcycle wake factor is applied from
+    ``motorcycle_draft_distance_m`` during power integration so it is never
+    double-applied.
+    """
+    motorcycle_draft_aero_multiplier(separation_m)
     return RouteSegmentAdjustment(
         name=name,
         start_distance_m=start_distance_m,
         end_distance_m=end_distance_m,
-        aero_multiplier=motorcycle_draft_aero_multiplier(separation_m),
+        aero_multiplier=aero_multiplier,
         motorcycle_draft_distance_m=separation_m,
     )
 
@@ -310,12 +321,23 @@ def summarise_segmented_route_performance(
     segment_adjustments: list[RouteSegmentAdjustment] | None = None,
     weather_context: RouteWeatherContext | None = None,
     wind_exposure_factor: float = 0.0,
+    segment_wind_exposures: list[float] | None = None,
     headwind_m_s: float = 0.0,
+    drivetrain_efficiency: float = DEFAULT_DRIVETRAIN_EFFICIENCY,
+    wind_height_factor: float = DEFAULT_WIND_HEIGHT_FACTOR,
 ) -> dict:
     if not math.isfinite(headwind_m_s):
         raise ValueError("headwind_m_s must be finite.")
     if not 0.0 <= wind_exposure_factor <= 1.0:
         raise ValueError("wind_exposure_factor must be between 0 and 1.")
+    if not (0.0 < drivetrain_efficiency <= 1.0):
+        raise ValueError(
+            f"drivetrain_efficiency must be in (0, 1], got {drivetrain_efficiency}"
+        )
+    if segment_wind_exposures is not None and len(segment_wind_exposures) != len(route.segments):
+        raise ValueError(
+            "segment_wind_exposures length must match len(route.segments)."
+        )
 
     climb = route_to_performance_climb(route)
     total_mass = rider.mass_kg + bike.mass_kg
@@ -329,13 +351,17 @@ def summarise_segmented_route_performance(
         pressure_hpa=weather_context.sample.surface_pressure_hpa,
         relative_humidity_pct=weather_context.sample.relative_humidity_pct,
     )
-    g = 9.81
+    g = GRAVITY_M_S2
 
     gravity_work_j = 0.0
     rolling_work_j = 0.0
     aero_work_j = 0.0
     aero_work_low_j = 0.0
     aero_work_high_j = 0.0
+    net_wheel_work_j = 0.0
+    net_wheel_work_low_j = 0.0
+    net_wheel_work_high_j = 0.0
+    active_time_s = 0.0
     adjusted_segments = _validated_adjustments(
         segment_adjustments or [], route.distance_m
     )
@@ -352,7 +378,7 @@ def summarise_segmented_route_performance(
 
     cumulative_distance = 0.0
 
-    for route_segment in route.segments:
+    for seg_index, route_segment in enumerate(route.segments):
         start_distance = cumulative_distance
         end_distance = cumulative_distance + route_segment.distance_m
         cumulative_distance = end_distance
@@ -361,10 +387,8 @@ def summarise_segmented_route_performance(
         if elapsed_s is None or elapsed_s <= 0:
             continue
 
-        ascent_m = max(0.0, route_segment.elevation_delta_m or 0.0)
-        gravity_work_j += total_mass * g * ascent_m
-
-        v_road = route_segment.distance_m / elapsed_s
+        elev_delta_m = route_segment.elevation_delta_m or 0.0
+        v_road = math.hypot(route_segment.distance_m, elev_delta_m) / elapsed_s
         headwind = headwind_m_s
         if weather_context is not None:
             raw_headwind, _ = wind_to_components(
@@ -372,9 +396,15 @@ def summarise_segmented_route_performance(
                 wind_direction_deg=weather_context.sample.wind_direction_deg,
                 rider_heading_deg=route_segment.bearing_deg,
             )
-            headwind += raw_headwind * wind_exposure_factor
+            seg_exposure = (
+                segment_wind_exposures[seg_index]
+                if segment_wind_exposures is not None
+                else 1.0
+            )
+            headwind += raw_headwind * wind_height_factor * wind_exposure_factor * seg_exposure
 
-        v_air = max(0.0, compute_air_speed(v_road, headwind))
+        v_air = compute_air_speed(v_road, headwind)
+        active_time_s += elapsed_s
 
         overlaps = _segment_adjustment_slices(
             start_distance,
@@ -385,39 +415,45 @@ def summarise_segmented_route_performance(
         for overlap_distance_m, adjustment in overlaps:
             fraction = overlap_distance_m / route_segment.distance_m
             overlap_time_s = elapsed_s * fraction
+            overlap_dz = elev_delta_m * fraction
             crr = (
                 adjustment.rolling_resistance_coefficient
                 if adjustment.rolling_resistance_coefficient is not None
                 else bike.rolling_resistance_coefficient
             )
-            rolling_work_j += crr * total_mass * g * overlap_distance_m
+            grav_w = total_mass * g * overlap_dz
+            roll_w = crr * total_mass * g * overlap_distance_m
+            gravity_work_j += grav_w
+            rolling_work_j += roll_w
 
-            aero_work = (
-                0.5
-                * rho
-                * cda
-                * adjustment.aero_multiplier
-                * (v_air ** 3)
-                * overlap_time_s
-            )
+            base_mult = adjustment.aero_multiplier
             if adjustment.motorcycle_draft_distance_m is not None:
-                aero_multiplier_low, aero_multiplier_high = (
-                    motorcycle_draft_aero_multiplier_bounds(
-                        adjustment.motorcycle_draft_distance_m
-                    )
+                moto_mult = motorcycle_draft_aero_multiplier(
+                    adjustment.motorcycle_draft_distance_m
                 )
+                moto_low, moto_high = motorcycle_draft_aero_multiplier_bounds(
+                    adjustment.motorcycle_draft_distance_m
+                )
+                eff_mult = base_mult * moto_mult
+                aero_multiplier_low = base_mult * moto_low
+                aero_multiplier_high = base_mult * moto_high
             else:
-                aero_multiplier_low = adjustment.aero_multiplier
-                aero_multiplier_high = adjustment.aero_multiplier
-            aero_work_low = (
-                0.5 * rho * cda * aero_multiplier_low * (v_air ** 3) * overlap_time_s
-            )
-            aero_work_high = (
-                0.5 * rho * cda * aero_multiplier_high * (v_air ** 3) * overlap_time_s
-            )
+                eff_mult = base_mult
+                aero_multiplier_low = base_mult
+                aero_multiplier_high = base_mult
+
+            aero_factor = 0.5 * rho * cda * v_air * abs(v_air) * v_road * overlap_time_s
+            aero_work = eff_mult * aero_factor
+            aero_work_low = aero_multiplier_low * aero_factor
+            aero_work_high = aero_multiplier_high * aero_factor
+
             aero_work_j += aero_work
             aero_work_low_j += aero_work_low
             aero_work_high_j += aero_work_high
+
+            net_wheel_work_j += max(0.0, grav_w + roll_w + aero_work)
+            net_wheel_work_low_j += max(0.0, grav_w + roll_w + aero_work_low)
+            net_wheel_work_high_j += max(0.0, grav_w + roll_w + aero_work_high)
 
             if adjustment.name in adjustment_summaries:
                 adjustment_summaries[adjustment.name]["distance_m"] += overlap_distance_m
@@ -426,12 +462,13 @@ def summarise_segmented_route_performance(
                 adjustment_summaries[adjustment.name]["aero_work_low_j"] += aero_work_low
                 adjustment_summaries[adjustment.name]["aero_work_high_j"] += aero_work_high
 
-    total_power = (gravity_work_j + rolling_work_j + aero_work_j) / climb.time_s
-    total_power_low = (gravity_work_j + rolling_work_j + aero_work_low_j) / climb.time_s
-    total_power_high = (gravity_work_j + rolling_work_j + aero_work_high_j) / climb.time_s
-    power_gravity = gravity_work_j / climb.time_s
-    power_rolling = rolling_work_j / climb.time_s
-    power_aero = aero_work_j / climb.time_s
+    denom_time_s = active_time_s if active_time_s > 0.0 else climb.time_s
+    total_power = (net_wheel_work_j / denom_time_s) / drivetrain_efficiency
+    total_power_low = (net_wheel_work_low_j / denom_time_s) / drivetrain_efficiency
+    total_power_high = (net_wheel_work_high_j / denom_time_s) / drivetrain_efficiency
+    power_gravity = gravity_work_j / denom_time_s
+    power_rolling = rolling_work_j / denom_time_s
+    power_aero = aero_work_j / denom_time_s
     aslp_summary = summarise_aslp(
         estimated_power_w=total_power,
         rider_mass_kg=rider.mass_kg,
@@ -554,12 +591,6 @@ def _validated_adjustments(
                 raise ValueError(
                     f"{adjustment.name} motorcycle_draft_distance_m must be finite and > 0."
                 )
-            adjustment = replace(
-                adjustment,
-                aero_multiplier=motorcycle_draft_aero_multiplier(
-                    adjustment.motorcycle_draft_distance_m
-                ),
-            )
         validated.append(adjustment)
 
     for previous, current in zip(validated, validated[1:]):

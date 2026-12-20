@@ -218,8 +218,17 @@
     const validValues = new Set([...dom.syncOrigin.options].map(o => o.value));
     cmp.syncOrigin = validValues.has(prev) ? prev : "common";
     dom.syncOrigin.value = cmp.syncOrigin;
+    const isMulti = cmp.tracks.length > 1;
+    if (dom.syncMode && dom.syncMode.parentElement) {
+      dom.syncMode.parentElement.style.display = isMulti ? "" : "none";
+    }
     if (dom.syncOriginWrap) {
-      dom.syncOriginWrap.style.display = cmp.syncMode === "spatial" ? "" : "none";
+      dom.syncOriginWrap.style.display = isMulti && cmp.syncMode === "spatial" ? "" : "none";
+    }
+    if (dom.btnPlayPause) {
+      const anyTimed = cmp.tracks.some(t => t.hasTimestamps);
+      dom.btnPlayPause.disabled = !anyTimed;
+      dom.btnPlayPause.title = anyTimed ? "Play / Pause (Space)" : "Playback requires GPX timestamps";
     }
   }
 
@@ -377,15 +386,15 @@
     let aslpWkg60 = null;
     if (elapsedS && elapsedS > 0) {
       const bikeMass = readNumber(els.bikeMass) || 8;
-      const cda = readNumber(els.cda) || 0.33;
+      const cda = readNumber(els.cda) || 0.30;
       const crr = readNumber(els.crr) || 0.004;
       const rho = trackAirDensity(track);
       const totalMass = STANDARD_MASS_KG + bikeMass;
-      const v = distM / elapsedS;
+      const vRoad = Math.hypot(distM, ascentM) / elapsedS;
       const pGrav = (totalMass * G * ascentM) / elapsedS;
       const pRoll = (crr * totalMass * G * distM) / elapsedS;
-      const pAero = 0.5 * rho * cda * Math.pow(v, 3);
-      const totalW = pGrav + pRoll + pAero;
+      const pAero = 0.5 * rho * cda * Math.pow(vRoad, 3);
+      const totalW = Math.max(0, pGrav + pRoll + pAero) / DRIVETRAIN_EFFICIENCY;
       wkg60 = totalW / STANDARD_MASS_KG;
       const cpFrac = cpRemainingFractionAtAltitude(avgAltM);
       aslpWkg60 = wkg60 / cpFrac;
@@ -578,6 +587,9 @@
       dom.playbackScrubber.value = String(Math.round(Math.max(0, Math.min(1, frac)) * 1000));
     }
     dom.playbackReadout.textContent = `${formatTime(cmp.currentTimeS)} / ${(refProgressM / 1000).toFixed(2)} km`;
+    if (window.SegmentTelemetry && typeof window.SegmentTelemetry.onPlaybackUpdate === "function") {
+      window.SegmentTelemetry.onPlaybackUpdate(refDistM);
+    }
 
     // Live gap pills
     dom.playbackGaps.innerHTML = "";
@@ -842,6 +854,20 @@
       computeAlignments();
       renderTrackList();
       renderComparisonTable();
+      updatePlaybackVisuals();
+    },
+    seekToDistance(distanceM) {
+      const ref = cmp.tracks[cmp.referenceIndex];
+      if (!ref) return;
+      const refSpanM = Math.max(1, ref.spatialEndDistM - ref.spatialStartDistM);
+      cmp.currentDistanceM = Math.max(0, Math.min(refSpanM, distanceM - ref.spatialStartDistM));
+      if (ref.hasTimestamps) {
+        const pt = sampleRouteAtDistance(ref.route, distanceM);
+        const startPt = sampleRouteAtDistance(ref.route, ref.spatialStartDistM);
+        if (pt && pt.time && startPt && startPt.time) {
+          cmp.currentTimeS = Math.max(0, (pt.time - startPt.time) / 1000);
+        }
+      }
       updatePlaybackVisuals();
     },
   };

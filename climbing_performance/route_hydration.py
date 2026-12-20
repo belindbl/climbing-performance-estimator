@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 from typing import Any
 
+from climbing_performance.attacks import telemetry_payload
 from climbing_performance.gpx import GPXRoute, parse_gpx
 from climbing_performance.weather import (
     WeatherAPIError,
@@ -166,6 +167,8 @@ def route_payload(route: GPXRoute, *, fallback_name: str | None = None) -> dict[
                 ),
                 "start_elevation_m": segment.start.elevation_m,
                 "end_elevation_m": segment.end.elevation_m,
+                "mid_latitude": 0.5 * (segment.start.latitude + segment.end.latitude),
+                "mid_longitude": 0.5 * (segment.start.longitude + segment.end.longitude),
             }
         )
 
@@ -181,10 +184,15 @@ def route_payload(route: GPXRoute, *, fallback_name: str | None = None) -> dict[
                 "elevation_m": point.elevation_m,
                 "time": point.time.isoformat() if point.time is not None else None,
                 "distance_m": point.distance_m,
+                "cadence_rpm": point.cadence_rpm,
+                "heart_rate_bpm": point.heart_rate_bpm,
+                "power_w": point.power_w,
+                "temperature_c": point.temperature_c,
             }
             for point in route.points
         ],
         "segments": segments,
+        "telemetry": telemetry_payload(route),
         "distance_m": route.distance_m,
         "ascent_m": route.ascent_m,
         "descent_m": route.descent_m,

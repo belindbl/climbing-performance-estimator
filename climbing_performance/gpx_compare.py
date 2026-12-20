@@ -10,7 +10,11 @@ from typing import Any
 
 from climbing_performance.aslp import summarise_aslp
 from climbing_performance.gpx import GPXRoute, TrackPoint, parse_gpx
-from climbing_performance.metrics import air_density_from_weather
+from climbing_performance.metrics import (
+    DEFAULT_DRIVETRAIN_EFFICIENCY,
+    GRAVITY_M_S2,
+    air_density_from_weather,
+)
 from climbing_performance.route_hydration import (
     weather_sample_from_payload,
     weather_sample_payload,
@@ -20,7 +24,7 @@ from climbing_performance.workflow import fetch_route_weather_context
 from climbing_performance.route_hydration import clean_route_name, route_payload
 
 
-G = 9.81
+G = GRAVITY_M_S2
 DEFAULT_DISTANCE_STEP_M = 5.0
 DEFAULT_REFERENCE_INDEX = 0
 DEFAULT_RIDER_MASS_KG = 60.0
@@ -428,7 +432,8 @@ def estimate_segment_power(
             "aslp_w_per_kg_high": None,
         }
 
-    v_road = stats.distance_m / stats.elapsed_s
+    v_horiz = stats.distance_m / stats.elapsed_s
+    v_road = math.hypot(stats.distance_m, stats.ascent_m) / stats.elapsed_s
     if air_density_kg_m3 is None or air_density_kg_m3 <= 0.0:
         raise ValueError("A positive weather-derived air density is required.")
     rho = air_density_kg_m3
@@ -473,6 +478,7 @@ def estimate_segment_power(
         "gravity_power_w": (rider_mass_kg + bike_mass_kg) * G * stats.ascent_m / stats.elapsed_s,
         "rolling_power_w": crr * (rider_mass_kg + bike_mass_kg) * G * stats.distance_m / stats.elapsed_s,
         "aero_power_w": 0.5 * rho * cda_m2 * v_road**3,
+        "drivetrain_efficiency": DEFAULT_DRIVETRAIN_EFFICIENCY,
     }
 
 
@@ -543,12 +549,13 @@ def _power_for_mass(
     crr: float,
     rho: float,
     v_road: float,
+    drivetrain_efficiency: float = DEFAULT_DRIVETRAIN_EFFICIENCY,
 ) -> float:
     total_mass_kg = rider_mass_kg + bike_mass_kg
     gravity_power = total_mass_kg * G * ascent_m / elapsed_s
     rolling_power = crr * total_mass_kg * G * distance_m / elapsed_s
     aero_power = 0.5 * rho * cda_m2 * v_road**3
-    return gravity_power + rolling_power + aero_power
+    return max(0.0, gravity_power + rolling_power + aero_power) / drivetrain_efficiency
 
 
 def segment_mappings_for_tracks(

@@ -1,6 +1,8 @@
 const HYDRATE_API = "/api/routes/hydrate";
 const ACTIVE_SCENARIO_API = "/api/scenarios/active";
-const G = 9.81;
+const G = 9.80665;
+const DRIVETRAIN_EFFICIENCY = 0.975;
+const WIND_HEIGHT_FACTOR = 0.72;
 const MOTORCYCLE_DRAFT_WT_CURVE = [2.1745437926, 3.2660664407, 0.8507335111];
 const MOTORCYCLE_DRAFT_CFD_RANS_CURVE = [0.8800914837, 1.2627075666, 0.4260714646];
 
@@ -31,7 +33,12 @@ const state = {
     viewport: null,
     pointerDown: null,
     toastTimer: null
-  }
+  },
+  demGrid: null,
+  demLoading: false,
+  demRequestToken: 0,
+  terrainWindCacheKey: null,
+  terrainWindCache: null
 };
 
 const PARAM_TOLERANCES = {
@@ -44,8 +51,10 @@ const PARAM_TOLERANCES = {
 const els = {
   profileView: document.getElementById("profileView"),
   route3dView: document.getElementById("route3dView"),
+  telemetryView: document.getElementById("telemetryView"),
   route3dCanvasHost: document.getElementById("route3dCanvasHost"),
   route3dControls: document.getElementById("route3dControls"),
+  telemetryControls: document.getElementById("telemetryControls"),
   route3dStatus: document.getElementById("route3dStatus"),
   route3dToast: document.getElementById("route3dToast"),
   route3dLegend: document.getElementById("route3dLegend"),
@@ -58,13 +67,14 @@ const els = {
   gradeStep3d: document.getElementById("gradeStep3d"),
   basemap3d: document.getElementById("basemap3d"),
   terrain3d: document.getElementById("terrain3d"),
+  windAnim3d: document.getElementById("windAnim3d"),
   roadWidth3d: document.getElementById("roadWidth3d"),
   zScale3d: document.getElementById("zScale3d"),
   btnNorth3d: document.getElementById("btnNorth3d"),
   btnTop3d: document.getElementById("btnTop3d"),
   profileViewButton: document.getElementById("profileViewButton"),
   route3dViewButton: document.getElementById("route3dViewButton"),
-  reset3dView: document.getElementById("reset3dView"),
+  telemetryViewButton: document.getElementById("telemetryViewButton"),
   cursorReadout: document.getElementById("cursorReadout"),
   svg: document.getElementById("profile"),
   routeTitle: document.getElementById("routeTitle"),
@@ -83,6 +93,7 @@ const els = {
   humidity: document.getElementById("humidity"),
   windSpeed: document.getElementById("windSpeed"),
   windDirection: document.getElementById("windDirection"),
+  terrainWindCover: document.getElementById("terrainWindCover"),
   wkg: document.getElementById("wkg"),
   power: document.getElementById("power"),
   aero: document.getElementById("aero"),
@@ -99,6 +110,7 @@ const els = {
   stillAirAeroPower: document.getElementById("stillAirAeroPower"),
   windDeltaPower: document.getElementById("windDeltaPower"),
   headwindReadout: document.getElementById("headwindReadout"),
+  terrainWindExposure: document.getElementById("terrainWindExposure"),
   airDensity: document.getElementById("airDensity"),
   tempReadout: document.getElementById("tempReadout"),
   windDirectionReadout: document.getElementById("windDirectionReadout"),
@@ -138,6 +150,16 @@ function wireEvents() {
   ]
     .forEach(input => input.addEventListener("input", render));
 
+  if (els.terrainWindCover) {
+    els.terrainWindCover.addEventListener("change", () => {
+      state.terrainWindCacheKey = null;
+      if (els.terrainWindCover.checked && !state.demGrid && state.route) {
+        ensureDemForTerrainWind(state.route);
+      }
+      render();
+    });
+  }
+
   els.gpxFile.addEventListener("change", async () => {
     const files = [...els.gpxFile.files];
     if (!files.length) return;
@@ -164,7 +186,9 @@ function wireEvents() {
 
   els.profileViewButton.addEventListener("click", () => setViewMode("profile"));
   els.route3dViewButton.addEventListener("click", () => setViewMode("route3d"));
-  els.reset3dView.addEventListener("click", reset3dCamera);
+  if (els.telemetryViewButton) {
+    els.telemetryViewButton.addEventListener("click", () => setViewMode("telemetry"));
+  }
   els.btnNorth3d.addEventListener("click", () => {
     if (state.route3d.viewport) state.route3d.viewport.setNorthUpOblique();
   });
@@ -178,17 +202,40 @@ function wireEvents() {
     els.gradeStep3d,
     els.basemap3d,
     els.terrain3d,
+    els.windAnim3d,
     els.roadWidth3d,
     els.zScale3d
-  ].forEach(control => control.addEventListener("change", sync3dOptionsFromControls));
+  ].filter(Boolean).forEach(control => control.addEventListener("change", sync3dOptionsFromControls));
 
   window.addEventListener("keydown", event => {
-    if (state.viewMode !== "route3d" || !state.route3d.viewport) return;
     if (event.target && ["INPUT", "SELECT", "TEXTAREA"].includes(event.target.tagName)) return;
+    if (event.key === "1") { setViewMode("profile"); return; }
+    if (event.key === "2") { setViewMode("route3d"); return; }
+    if (event.key === "3") { setViewMode("telemetry"); return; }
+    if (event.key === "Escape" && state.placingBreakpoint) {
+      state.placingBreakpoint = false;
+      updateInteractionState();
+      return;
+    }
+    if (state.viewMode !== "route3d" || !state.route3d.viewport) return;
+    if (event.key === "+" || event.key === "=") {
+      event.preventDefault();
+      state.route3d.viewport.zoomByStep(-1.2);
+      return;
+    }
+    if (event.key === "-" || event.key === "_") {
+      event.preventDefault();
+      state.route3d.viewport.zoomByStep(1.2);
+      return;
+    }
     const key = event.key.toLowerCase();
     if (key === "n" || key === "r") state.route3d.viewport.setNorthUpOblique();
     else if (key === "t") state.route3d.viewport.setTopDownNorth();
     else if (key === "m") state.route3d.viewport.toggleBasemap();
+    else if (key === "w") {
+      const active = state.route3d.viewport.toggleWind();
+      if (els.windAnim3d) els.windAnim3d.checked = active;
+    }
   });
 
   els.svg.addEventListener("pointerdown", event => {
@@ -286,14 +333,92 @@ function loadRoute(payload) {
   state.segments = [{ start: 0, end: state.route.distanceM, type: "solo" }];
   state.selectedBreakpointIndex = null;
   state.placingBreakpoint = false;
+  state.demGrid = null;
+  state.demLoading = false;
+  state.terrainWindCacheKey = null;
+  state.terrainWindCache = null;
   updateRouteTitle();
   els.errorBox.textContent = "";
   els.errorBox.style.display = "none";
   syncWeatherControls();
   init3dRoute();
+  if (!els.terrainWindCover || els.terrainWindCover.checked) {
+    ensureDemForTerrainWind(state.route);
+  }
   if (state.route.weather.warning) {
     showError(state.route.weather.warning);
   }
+}
+
+async function ensureDemForTerrainWind(route) {
+  if (!route || !route.points || route.points.length < 2) return;
+  if (!window.Gpx3DViewer || typeof Gpx3DViewer.fetchDemGridForPoints !== "function") return;
+  const token = ++state.demRequestToken;
+  state.demLoading = true;
+  try {
+    const dem = await Gpx3DViewer.fetchDemGridForPoints(route.points);
+    if (token !== state.demRequestToken || state.route !== route) return;
+    state.demGrid = dem;
+    state.demLoading = false;
+    state.terrainWindCacheKey = null;
+    if (dem) render();
+  } catch (_) {
+    if (token === state.demRequestToken) state.demLoading = false;
+  }
+}
+
+function getActiveDemGrid() {
+  if (state.route3d.viewport && typeof state.route3d.viewport.getDemGrid === "function") {
+    const vpDem = state.route3d.viewport.getDemGrid();
+    if (vpDem) {
+      state.demGrid = vpDem;
+      return vpDem;
+    }
+  }
+  return state.demGrid;
+}
+
+function segmentMidpointLatLon(route, segment, segIndex) {
+  if (Number.isFinite(segment.midLat) && Number.isFinite(segment.midLon)) {
+    return { lat: segment.midLat, lon: segment.midLon };
+  }
+  const p0 = route.points[segIndex];
+  const p1 = route.points[segIndex + 1];
+  if (p0 && p1) {
+    return { lat: 0.5 * (p0.lat + p1.lat), lon: 0.5 * (p0.lon + p1.lon) };
+  }
+  return p0 ? { lat: p0.lat, lon: p0.lon } : null;
+}
+
+function getSegmentTerrainExposures(route, windDirectionDeg) {
+  const enabled = !els.terrainWindCover || Boolean(els.terrainWindCover.checked);
+  if (!enabled) return { status: "off", exposures: null, sxDegs: null };
+  const dem = getActiveDemGrid();
+  if (!dem || !window.Gpx3DViewer || typeof Gpx3DViewer.computeUpwindTerrainExposure !== "function") {
+    return { status: state.demLoading ? "loading" : "unavailable", exposures: null, sxDegs: null };
+  }
+  const dirKey = Math.round(normalizeDegrees(windDirectionDeg));
+  const cacheKey = `${route.name}|${route.segments.length}|${dem.z}|${dem.x0}|${dem.y0}|${dirKey}`;
+  if (state.terrainWindCacheKey === cacheKey && state.terrainWindCache) {
+    return state.terrainWindCache;
+  }
+  const n = route.segments.length;
+  const exposures = new Float32Array(n);
+  const sxDegs = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const mid = segmentMidpointLatLon(route, route.segments[i], i);
+    if (!mid) {
+      exposures[i] = 1.0;
+      sxDegs[i] = 0.0;
+      continue;
+    }
+    const res = Gpx3DViewer.computeUpwindTerrainExposure(dem, mid.lat, mid.lon, windDirectionDeg);
+    exposures[i] = res.exposure;
+    sxDegs[i] = res.upwindHorizonDeg;
+  }
+  state.terrainWindCacheKey = cacheKey;
+  state.terrainWindCache = { status: "active", exposures, sxDegs };
+  return state.terrainWindCache;
 }
 
 function routeFromHydratedPayload(payload) {
@@ -305,7 +430,11 @@ function routeFromHydratedPayload(payload) {
       lon: point.longitude,
       ele: point.elevation_m,
       time: point.time ? new Date(point.time) : null,
-      distance: point.distance_m
+      distance: point.distance_m,
+      cadenceRpm: point.cadence_rpm ?? null,
+      heartRateBpm: point.heart_rate_bpm ?? null,
+      powerW: point.power_w ?? null,
+      temperatureC: point.temperature_c ?? null
     })),
     segments: routePayload.segments.map(segment => ({
       startDistanceM: segment.start_distance_m,
@@ -317,7 +446,9 @@ function routeFromHydratedPayload(payload) {
       startTime: segment.start_time ? new Date(segment.start_time) : null,
       endTime: segment.end_time ? new Date(segment.end_time) : null,
       startElevationM: segment.start_elevation_m,
-      endElevationM: segment.end_elevation_m
+      endElevationM: segment.end_elevation_m,
+      midLat: segment.mid_latitude,
+      midLon: segment.mid_longitude
     })),
     name: routePayload.name || "Unnamed Route",
     distanceM: routePayload.distance_m,
@@ -327,6 +458,7 @@ function routeFromHydratedPayload(payload) {
     avgAltitudeM: routePayload.avg_altitude_m,
     minElevationM: routePayload.min_elevation_m,
     maxElevationM: routePayload.max_elevation_m,
+    telemetry: routePayload.telemetry || null,
     weather: {
       ...weather,
       samples: (weather.samples || []).map(sample => ({
@@ -427,6 +559,9 @@ function render() {
   updateInteractionState();
   if (window.SegmentCompare) {
     window.SegmentCompare.onAfterRender();
+  }
+  if (window.SegmentTelemetry) {
+    window.SegmentTelemetry.onAfterRender();
   }
 }
 
@@ -717,13 +852,23 @@ function renderResults() {
       els.stillAirAeroPower,
       els.windDeltaPower,
       els.headwindReadout,
+      els.terrainWindExposure,
       els.airDensity,
       els.tempReadout,
       els.windDirectionReadout,
       els.windSpeedReadout
-    ].forEach(element => {
+    ].filter(Boolean).forEach(element => {
       element.textContent = "--";
     });
+    if (state.route3d.viewport && typeof state.route3d.viewport.setWindField === "function") {
+      const manualSpeed = readNumber(els.windSpeed);
+      const manualDir = readNumber(els.windDirection);
+      state.route3d.viewport.setWindField({
+        speedMS: Number.isFinite(manualSpeed) && manualSpeed > 0 ? manualSpeed : 4.0,
+        directionDeg: Number.isFinite(manualDir) ? normalizeDegrees(manualDir) : 270,
+        terrainCover: !els.terrainWindCover || Boolean(els.terrainWindCover.checked)
+      });
+    }
     els.weatherSource.textContent = weatherLabel();
     els.segmentBreakdown.innerHTML = "";
     return;
@@ -763,11 +908,29 @@ function renderResults() {
   els.stillAirAeroPower.textContent = `${result.stillAirAeroPowerW.toFixed(0)} W`;
   els.windDeltaPower.textContent = `${formatSigned(result.windDeltaPowerW.toFixed(0))} W`;
   els.headwindReadout.textContent = `${formatSigned(result.headwindMS.toFixed(2))} m/s`;
+  if (els.terrainWindExposure) {
+    if (result.terrainWindCoverStatus === "active") {
+      els.terrainWindExposure.textContent = `${(result.meanWindExposure * 100).toFixed(0)}% (Sx ${result.meanUpwindHorizonDeg.toFixed(1)}°)`;
+    } else if (result.terrainWindCoverStatus === "off") {
+      els.terrainWindExposure.textContent = "100% (off)";
+    } else if (result.terrainWindCoverStatus === "loading") {
+      els.terrainWindExposure.textContent = "100% (loading DEM...)";
+    } else {
+      els.terrainWindExposure.textContent = "100% (no DEM)";
+    }
+  }
   els.airDensity.textContent = `${result.airDensityKgM3.toFixed(3)} kg/m3`;
   els.tempReadout.textContent = `${result.temperatureC.toFixed(1)} C`;
   els.windDirectionReadout.textContent = `${result.windDirectionDeg.toFixed(0)} deg`;
   els.windSpeedReadout.textContent = `${result.windSpeedMS.toFixed(2)} m/s`;
   els.weatherSource.textContent = result.weatherLabel;
+  if (state.route3d.viewport && typeof state.route3d.viewport.setWindField === "function") {
+    state.route3d.viewport.setWindField({
+      speedMS: result.windSpeedMS,
+      directionDeg: result.windDirectionDeg,
+      terrainCover: !els.terrainWindCover || Boolean(els.terrainWindCover.checked)
+    });
+  }
   syncWeatherControlsFromResult(result);
   renderSegmentBreakdown(result.segmentStats);
   persistActiveScenario(result);
@@ -822,7 +985,8 @@ function activeScenarioPayload(result) {
       surface_pressure_hpa: readNumber(els.pressure),
       relative_humidity_pct: readNumber(els.humidity),
       wind_speed_m_s: readNumber(els.windSpeed),
-      wind_direction_deg: readNumber(els.windDirection)
+      wind_direction_deg: readNumber(els.windDirection),
+      terrain_wind_cover_enabled: !els.terrainWindCover || Boolean(els.terrainWindCover.checked)
     },
     protection_types: protectionTypes,
     segments: state.segments.map(segment => {
@@ -889,6 +1053,9 @@ function calculatePower() {
   let windDirectionSinTimeSum = 0;
   let windDirectionCosTimeSum = 0;
   let headwindTimeSum = 0;
+  let windExposureTimeSum = 0;
+  let upwindHorizonTimeSum = 0;
+  let terrainWindCoverStatus = "off";
   let airDensityTimeSum = 0;
   const segmentStats = state.segments.map((segment, index) => ({
     index,
@@ -908,9 +1075,10 @@ function calculatePower() {
     aeroMultiplierHigh: null
   }));
 
-  for (const segment of route.segments) {
+  for (let segIdx = 0; segIdx < route.segments.length; segIdx += 1) {
+    const segment = route.segments[segIdx];
     if (!segment.elapsedS || segment.elapsedS <= 0) continue;
-    const roadSpeed = segment.distanceM / segment.elapsedS;
+    const roadSpeed = Math.hypot(segment.distanceM, segment.elevationDeltaM || 0) / segment.elapsedS;
     const sample = nearestWeatherSampleForSegment(segment);
     const temperatureC = sample && Number.isFinite(Number(sample.temperature_c))
       ? Number(sample.temperature_c)
@@ -927,12 +1095,23 @@ function calculatePower() {
     const windDirectionDeg = sample
       ? normalizeDegrees(Number(sample.wind_direction_deg))
       : normalizeDegrees(requiredReferenceNumber(els.windDirection, "wind direction"));
-    const headwindMS = windToComponents(
+    const terrainCover = getSegmentTerrainExposures(route, windDirectionDeg);
+    terrainWindCoverStatus = terrainCover.status;
+    const segExposure =
+      terrainCover.status === "active" && terrainCover.exposures
+        ? terrainCover.exposures[segIdx]
+        : 1.0;
+    const segSxDeg =
+      terrainCover.status === "active" && terrainCover.sxDegs
+        ? terrainCover.sxDegs[segIdx]
+        : 0.0;
+    const rawHeadwindMS = windToComponents(
       windSpeedMS,
       windDirectionDeg,
       segment.bearingDeg
     ).headwind;
-    const airSpeed = Math.max(0, roadSpeed + headwindMS);
+    const headwindMS = rawHeadwindMS * WIND_HEIGHT_FACTOR * segExposure;
+    const airSpeed = roadSpeed + headwindMS;
     const rho = moistAirDensity(pressureHpa, temperatureC, humidityPct);
     weatherWeightedTimeS += segment.elapsedS;
     temperatureTimeSum += temperatureC * segment.elapsedS;
@@ -940,6 +1119,8 @@ function calculatePower() {
     windDirectionSinTimeSum += Math.sin(radians(windDirectionDeg)) * segment.elapsedS;
     windDirectionCosTimeSum += Math.cos(radians(windDirectionDeg)) * segment.elapsedS;
     headwindTimeSum += headwindMS * segment.elapsedS;
+    windExposureTimeSum += segExposure * segment.elapsedS;
+    upwindHorizonTimeSum += segSxDeg * segment.elapsedS;
     airDensityTimeSum += rho * segment.elapsedS;
     const slices = segmentSlices(segment);
     for (const slice of slices) {
@@ -964,9 +1145,10 @@ function calculatePower() {
       } else {
         stat.draftDistanceM = null;
       }
-      const aeroSlice = 0.5 * rho * cda * aeroMultiplier * Math.pow(airSpeed, 3) * timeS;
-      const aeroSliceLow = 0.5 * rho * cda * aeroMultiplierLow * Math.pow(airSpeed, 3) * timeS;
-      const aeroSliceHigh = 0.5 * rho * cda * aeroMultiplierHigh * Math.pow(airSpeed, 3) * timeS;
+      const aeroFactor = 0.5 * rho * cda * airSpeed * Math.abs(airSpeed) * roadSpeed * timeS;
+      const aeroSlice = aeroMultiplier * aeroFactor;
+      const aeroSliceLow = aeroMultiplierLow * aeroFactor;
+      const aeroSliceHigh = aeroMultiplierHigh * aeroFactor;
       const stillAirAeroSlice = 0.5 * rho * cda * aeroMultiplier * Math.pow(roadSpeed, 3) * timeS;
       const netSliceWork = gravitySlice + rollingSlice + aeroSlice;
       const netSliceWorkLow = gravitySlice + rollingSlice + aeroSliceLow;
@@ -1004,14 +1186,15 @@ function calculatePower() {
     }
   }
 
-  const totalPowerW = propulsiveWork / route.durationS;
-  const motoPowerLowW = propulsiveWorkLow / route.durationS;
-  const motoPowerHighW = propulsiveWorkHigh / route.durationS;
-  const gravityPowerW = gravityWork / route.durationS;
-  const rollingPowerW = rollingWork / route.durationS;
-  const aeroPowerW = aeroWork / route.durationS;
-  const aeroMotoLowW = aeroWorkLow / route.durationS;
-  const aeroMotoHighW = aeroWorkHigh / route.durationS;
+  const denomTimeS = weatherWeightedTimeS > 0 ? weatherWeightedTimeS : route.durationS;
+  const totalPowerW = (propulsiveWork / denomTimeS) / DRIVETRAIN_EFFICIENCY;
+  const motoPowerLowW = (propulsiveWorkLow / denomTimeS) / DRIVETRAIN_EFFICIENCY;
+  const motoPowerHighW = (propulsiveWorkHigh / denomTimeS) / DRIVETRAIN_EFFICIENCY;
+  const gravityPowerW = gravityWork / denomTimeS;
+  const rollingPowerW = rollingWork / denomTimeS;
+  const aeroPowerW = aeroWork / denomTimeS;
+  const aeroMotoLowW = aeroWorkLow / denomTimeS;
+  const aeroMotoHighW = aeroWorkHigh / denomTimeS;
 
   // First-order RSS sensitivity from fixed typical parameter tolerances
   const massLinkedPowerW = Math.max(0, gravityPowerW + rollingPowerW);
@@ -1041,7 +1224,7 @@ function calculatePower() {
   const wkgLow = Math.max(0, motoPowerLowW / riderMass - rssWkg);
   const wkgHigh = motoPowerHighW / riderMass + rssWkg;
 
-  const standard60PowerW = standardPropulsiveWork / route.durationS;
+  const standard60PowerW = (standardPropulsiveWork / denomTimeS) / DRIVETRAIN_EFFICIENCY;
   const cpFraction = cpRemainingFractionAtAltitude(route.avgAltitudeM);
   const [cpFractionLow, cpFractionHigh] = cpRemainingFractionRangeAtAltitude(route.avgAltitudeM);
   const aslpPowerW = totalPowerW / cpFraction;
@@ -1059,6 +1242,12 @@ function calculatePower() {
   const averageHeadwindMS = weatherWeightedTimeS > 0
     ? headwindTimeSum / weatherWeightedTimeS
     : 0;
+  const meanWindExposure = weatherWeightedTimeS > 0
+    ? windExposureTimeSum / weatherWeightedTimeS
+    : 1.0;
+  const meanUpwindHorizonDeg = weatherWeightedTimeS > 0
+    ? upwindHorizonTimeSum / weatherWeightedTimeS
+    : 0.0;
   const averageAirDensity = weatherWeightedTimeS > 0
     ? airDensityTimeSum / weatherWeightedTimeS
     : moistAirDensity(
@@ -1099,6 +1288,9 @@ function calculatePower() {
     windDirectionDeg: averageWindDirectionDeg,
     windSpeedMS: averageWindSpeedMS,
     headwindMS: averageHeadwindMS,
+    meanWindExposure,
+    meanUpwindHorizonDeg,
+    terrainWindCoverStatus,
     weatherLabel: weatherLabel(),
     segmentStats: segmentStats.map(stat => ({
       ...stat,
@@ -1339,11 +1531,21 @@ function distanceToRoutePoint(distanceM) {
 function updateInteractionState() {
   els.addBreakpoint.classList.toggle("active", state.placingBreakpoint);
   els.addBreakpoint.textContent = state.placingBreakpoint ? "Click Route" : "Add Breakpoint";
-  els.profileViewButton.classList.toggle("active", state.viewMode === "profile");
-  els.route3dViewButton.classList.toggle("active", state.viewMode === "route3d");
-  els.profileView.classList.toggle("active", state.viewMode === "profile");
-  els.route3dView.classList.toggle("active", state.viewMode === "route3d");
-  els.route3dControls.classList.toggle("active", state.viewMode === "route3d");
+  const viewTabs = [
+    [els.profileViewButton, els.profileView, "profile"],
+    [els.route3dViewButton, els.route3dView, "route3d"],
+    [els.telemetryViewButton, els.telemetryView, "telemetry"]
+  ];
+  for (const [btn, pane, mode] of viewTabs) {
+    const active = state.viewMode === mode;
+    if (btn) {
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
+    if (pane) pane.classList.toggle("active", active);
+  }
+  if (els.route3dControls) els.route3dControls.classList.toggle("active", state.viewMode === "route3d");
+  if (els.telemetryControls) els.telemetryControls.classList.toggle("active", state.viewMode === "telemetry");
   if (state.placingBreakpoint) {
     els.cursorReadout.textContent = "Click the route to place a breakpoint.";
   }
@@ -1364,7 +1566,31 @@ function setViewMode(viewMode) {
     render3dRoute();
     resize3dRenderer();
   }
+  if (window.SegmentTelemetry) {
+    window.SegmentTelemetry.onViewChange(viewMode);
+  }
 }
+
+window.SegmentApp = {
+  getState: () => state,
+  getAssumptions: () => ({
+    riderMassKg: Number(els.riderMass.value) || 60,
+    bikeMassKg: Number(els.bikeMass.value) || 8,
+    cdaM2: Number(els.cda.value) || 0.3,
+    crr: Number(els.crr.value) || 0.004,
+    airDensity: 1.2
+  }),
+  insertBreakpointAt(distanceM) {
+    if (!state.route || !Number.isFinite(distanceM)) return;
+    insertBreakpoint(distanceM);
+    render();
+  },
+  seekToDistance(distanceM) {
+    if (window.SegmentCompare && typeof window.SegmentCompare.seekToDistance === "function") {
+      window.SegmentCompare.seekToDistance(distanceM);
+    }
+  }
+};
 
 function show3dToast(message) {
   if (!els.route3dToast) return;
@@ -1408,6 +1634,7 @@ function read3dOptions() {
     gradeStepM: Math.max(10, Number(els.gradeStep3d && els.gradeStep3d.value) || 100),
     basemap: els.basemap3d ? els.basemap3d.value : "osm",
     terrain3d: els.terrain3d ? Boolean(els.terrain3d.checked) : true,
+    showWind: els.windAnim3d ? Boolean(els.windAnim3d.checked) : true,
     roadWidthM: Math.max(0.5, Number(els.roadWidth3d && els.roadWidth3d.value) || 8),
     zScale: Math.max(0.1, Number(els.zScale3d && els.zScale3d.value) || 1),
     colorResolver: segmentColorAtDistance,
@@ -1435,6 +1662,12 @@ function init3dRoute() {
     legendTicksEl: els.route3dLegendTicks,
     attributionEl: els.route3dAttribution,
     onStatus: show3dToast,
+    onDemReady: dem => {
+      state.demGrid = dem;
+      state.demLoading = false;
+      state.terrainWindCacheKey = null;
+      render();
+    },
     shouldSuppressPan: event => pick3dBreakpointIndex(event) !== null,
     options: read3dOptions()
   });

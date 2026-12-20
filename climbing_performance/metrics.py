@@ -3,6 +3,10 @@ from climbing_performance.models import Rider, Bike, Climb
 from climbing_performance.aslp import summarise_aslp
 from climbing_performance.weather import WeatherSample
 
+GRAVITY_M_S2 = 9.80665
+DEFAULT_DRIVETRAIN_EFFICIENCY = 0.975
+DEFAULT_WIND_HEIGHT_FACTOR = 0.72
+
 def validate_positive(value: float, name: str) -> None:
     if value <= 0:
         raise ValueError(f"{name} must be > 0, got {value}")
@@ -105,6 +109,7 @@ def estimate_power_components(
     headwind_m_s: float = 0.0,
     air_density_kg_m3: float | None = None,
     reference_weather: WeatherSample | None = None,
+    drivetrain_efficiency: float = DEFAULT_DRIVETRAIN_EFFICIENCY,
 ) -> dict:
     validate_positive(rider.mass_kg, "rider.mass_kg")
     validate_positive(bike.mass_kg, "bike.mass_kg")
@@ -112,15 +117,20 @@ def estimate_power_components(
     validate_positive(climb.distance_m, "climb.distance_m")
     validate_positive(climb.time_s, "climb.time_s")
     validate_non_negative(climb.elevation_gain_m, "climb.elevation_gain_m")
+    if not (0.0 < drivetrain_efficiency <= 1.0):
+        raise ValueError(
+            f"drivetrain_efficiency must be in (0, 1], got {drivetrain_efficiency}"
+        )
 
     total_mass = rider.mass_kg + bike.mass_kg
-    g = 9.81
+    g = GRAVITY_M_S2
 
-    v_road = compute_road_speed(climb.distance_m, climb.time_s)
+    v_horiz = compute_road_speed(climb.distance_m, climb.time_s)
     v_vertical = compute_vertical_speed(climb.elevation_gain_m, climb.time_s)
+    v_road = math.hypot(v_horiz, v_vertical)
 
     power_gravity = total_mass * g * v_vertical
-    power_rolling = bike.rolling_resistance_coefficient * total_mass * g * v_road
+    power_rolling = bike.rolling_resistance_coefficient * total_mass * g * v_horiz
 
     rho = air_density_kg_m3
     if rho is None:
@@ -137,16 +147,19 @@ def estimate_power_components(
     validate_positive(rho, "air_density_kg_m3")
 
     cda = bike.drag_coefficient * bike.frontal_area_m2
-    v_air = max(0.0, compute_air_speed(v_road, v_headwind_m_s=headwind_m_s))
-    power_aero = 0.5 * rho * cda * (v_air ** 3)
+    v_air = compute_air_speed(v_road, v_headwind_m_s=headwind_m_s)
+    power_aero = 0.5 * rho * cda * v_air * abs(v_air) * v_road
 
-    total_power = power_gravity + power_rolling + power_aero
+    wheel_power = max(0.0, power_gravity + power_rolling + power_aero)
+    total_power = wheel_power / drivetrain_efficiency
 
     return {
         "power_gravity_w": power_gravity,
         "power_rolling_w": power_rolling,
         "power_aero_w": power_aero,
+        "power_wheel_w": wheel_power,
         "total_power_w": total_power,
+        "drivetrain_efficiency": drivetrain_efficiency,
         "headwind_m_s": headwind_m_s,
         "air_density_kg_m3": rho,
     }

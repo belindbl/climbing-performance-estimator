@@ -112,17 +112,44 @@ Uncertainty in $(\hat{k}_{\text{draft}}, \hat{C}_{rr,\text{eff}}, \text{wind})$ 
 ## 6. Model Selection, Features & Validation
 
 ### 6.1 Recommended Model Progression by Dataset Size
-- **50–300 climbs:** Bayesian hierarchical regression or Gradient Boosted Trees (LightGBM / CatBoost with NLL/quantile loss) predicting $(k_{\text{draft}}, C_{rr,\text{eff}}, \sigma)$. Easier to regularize and calibrate than a deep NN.
-- **300–2,000+ climbs:** Small physics-constrained MLP (2–3 hidden layers with softplus/sigmoid output bounds on $k_{\text{draft}}$ and $C_{rr,\text{eff}}$) trained end-to-end through the differentiable physics layer with heteroscedastic NLL loss.
+- **30–300 climbs (Phase 1 — Recommended Starting Point):** **Physics-informed Bayesian hierarchical model** (PyMC / NumPyro / Stan). Thrives under sparse climb data via informative physical priors, partial pooling across riders and race-climbs, and naturally climb-adaptive uncertainty intervals.
+- **300–2,000+ climbs (Phase 2):** Small physics-constrained MLP (2–3 hidden layers with softplus/sigmoid output bounds on $k_{\text{draft}}$ and $C_{rr,\text{eff}}$) or Gradient Boosted Trees (LightGBM / CatBoost with NLL/quantile loss) trained end-to-end through the differentiable physics layer with heteroscedastic NLL loss.
 - **Sequence-level extension (optional):** 1D CNN or lightweight temporal model over resampled 50–100 m climb bins to capture pacing, hairpin accelerations, and mid-climb attacks.
 
-### 6.2 Core Input Features
-- **Kinematics:** Mean speed, speed variance, acceleration profile, climb duration, VAM.
-- **Terrain & surface:** Mean/max/variance of gradient, elevation (air density), OSM surface/smoothness class, wet/dry indicator.
-- **Meteorology:** Headwind component, crosswind magnitude (yaw angle), temperature, air density $\rho$.
-- **Race context (when available):** Solo vs. peloton/group indicator, group size, position in stage (accumulated kJ / km).
+### 6.2 Phase 1 Specification: Physics-Informed Bayesian Hierarchical Model
+Because ground-truth power-meter climb data is sparse, a compact Bayesian hierarchical model is preferred over a neural network for initial calibration and deployment:
 
-### 6.3 Leakage-Free Validation Strategy
+**Forward physics mean** for rider $i$ on race-climb $c$ (segment $s$):
+
+$$\mu_{i,c,s} = b_i \cdot \frac{(m_i + m_{\text{bike}}) g v_z + C_{rr,c}(m_i + m_{\text{bike}}) g v + \tfrac{1}{2}\rho_c \, k_{\text{draft},i,c,s} C_dA_i \max(0, v + w_{\text{eff},c,s})^3}{\eta_{\text{drive}}}$$
+
+$$w_{\text{eff},c,s} = \text{exposure}\!\left(S_{x,c,s};\, f_{\min}, S_{\text{ref}}\right) \cdot w_{\text{raw},c,s} + \delta_{\text{wind},c}$$
+
+**Heteroscedastic observation model** (weighted by power-meter uncertainty tier):
+
+$$P_{\text{meas},i,c,s} \sim \mathcal{N}\!\left(\mu_{i,c,s},\; \sigma_{\text{proc}}^2 + \sigma_{\text{pm},\text{tier}(i)}^2\right)$$
+
+**Hierarchical priors & partial pooling:**
+- **Rider baseline aero:** $C_dA_i \sim \mathcal{N}(\alpha_0 + \alpha_1 \text{BSA}_i,\; \tau_{\text{cda}}^2)$, shrinking sparse riders smoothly toward an anthropometric body-surface-area prior.
+- **Per-rider / per-ride nuisance offset:** $b_i \sim \mathcal{N}(1.0,\; 0.02^2)$, absorbing stale listed weight or minor meter calibration bias during training (marginalized out at inference).
+- **Shared race-climb wind residual:** $\delta_{\text{wind},c} \sim \mathcal{N}(0,\; \tau_{\text{wind}}^2)$, allowing multiple riders on the same climb in the same race to share unmodeled local wind/valley channeling effects.
+- **Road surface rolling resistance:** $C_{rr,c} \sim \mathcal{N}(\mu_{C_{rr},\text{surface}(c)},\; \tau_{C_{rr}}^2)$, weakly informative around OSM surface priors (`tarmac`, `rough`, `cobbles`, `gravel`).
+- **Upwind DEM terrain shelter calibration:** Place informative priors on $(f_{\min}, S_{\text{ref}})$ from [terrain_wind.py](file:///C:/Users/Benjamin%20Lindblom/cl-perf/climbing_performance/terrain_wind.py) so real climbs calibrate how strongly upwind horizon angles shelter headwind instead of relying solely on fixed heuristics.
+
+**Addressing sparse-data identifiability:**
+- On a single steep climb (> 8%), $C_{rr}$, $C_dA$, residual wind, and weight bias are strongly collinear. Include a balanced mix of **shallower, faster climbs (4–6%)** and **steep climbs (8–12%)** in the calibration set so the $v$ vs. $v^3$ scaling separates rolling resistance from aerodynamic drag, and keep informative priors on both.
+
+**Fast browser inference & 60 kg credible intervals:**
+- Run MCMC offline (PyMC / NumPyro / Stan) and export ~200–500 thinned posterior parameter draws as a compact JSON file.
+- At inference on an unseen GPX, forward-simulate the canonical 60 kg rider across those posterior draws (takes `< 5 ms` in JavaScript) to obtain exact posterior medians and 90% credible intervals for $P_{60}$ and $\text{W/kg}_{60}$—automatically tightening on steep climbs and widening on fast, windy, or drafted climbs.
+
+### 6.3 Core Input Features
+- **Kinematics:** Mean speed, speed variance, acceleration profile, climb duration, VAM.
+- **Terrain & surface:** Mean/max/variance of gradient, upwind DEM horizon angle $S_x$, elevation (air density), OSM surface/smoothness class, wet/dry indicator.
+- **Meteorology:** Headwind component, crosswind magnitude (yaw angle), temperature, air density $\rho$.
+- **Race context (when available):** Solo vs. peloton/group indicator, group size, moto gap, position in stage (accumulated kJ / km).
+
+### 6.4 Leakage-Free Validation Strategy
 Never use random k-fold cross-validation—multiple riders from the same race share identical wind/road conditions, and multiple climbs from the same rider share body mass and meter calibration.
 
 Always evaluate with:
@@ -135,6 +162,6 @@ Always evaluate with:
 ## 7. Next Steps & Open Decisions
 
 - [ ] **Lock canonical 60 kg reference constants:** Decide fixed $m_{\text{bike}}$ (e.g., $7.5$ or $8.0\text{ kg}$), canonical solo climbing $C_dA_{60}$ (e.g., $0.31\text{ m}^2$), and $\eta_{\text{drive}}$ ($0.975$) so all historical and future outputs share one invariant definition.
-- [ ] **Assemble a seed dataset (50–100 climbs):** Collect public power files across varied gradients (4%–12%), solo vs. group situations, and multiple races/riders, tagged with meter type and weather.
-- [ ] **Benchmark against the current physics baseline:** Evaluate MAE, bias, and interval coverage of the current deterministic physics model on the seed dataset before introducing learned residual corrections.
-- [ ] **Prototype residual model:** Train a baseline LightGBM / small physics-constrained MLP with heteroscedastic NLL loss under leave-one-race-out CV and compare against the deterministic baseline.
+- [ ] **Assemble a seed dataset (50–100 climbs):** Collect public power files across varied gradients (4%–12%), solo vs. group situations, and multiple races/riders (prioritizing paired multi-rider race ascents), tagged with meter type and weather.
+- [ ] **Benchmark against the current physics baseline:** Evaluate MAE, bias, and interval coverage of the current deterministic physics + upwind DEM wind cover model on the seed dataset before introducing learned corrections.
+- [ ] **Prototype Phase 1 Bayesian hierarchical model:** Fit the compact physics-informed hierarchical model (PyMC / NumPyro) under leave-one-race-out CV, check posterior calibration of $(f_{\min}, S_{\text{ref}}, C_{rr}, \sigma)$ and 90% interval coverage, and export posterior draws for browser-side 60 kg credible intervals before evaluating Phase 2 ML/NN models.

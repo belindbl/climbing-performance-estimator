@@ -9,7 +9,7 @@ from climbing_performance.route_hydration import hydrate_route_payload
 from climbing_performance.weather import WeatherSample, select_weather_source
 
 
-LA_REDOUTE_GPX = Path(__file__).parents[1] / "data" / "la_redoute.gpx"
+LA_REDOUTE_GPX = Path(__file__).parents[1] / "data" / "gpx" / "la_redoute.gpx"
 REPO_ROOT = Path(__file__).parents[1]
 
 

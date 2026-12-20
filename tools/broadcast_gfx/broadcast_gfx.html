@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>cl-perf Broadcast Graphics Studio</title>
+  <link rel="stylesheet" href="broadcast_gfx.css">
+</head>
+<body>
+  <div class="studio-shell">
+    <header class="studio-topbar">
+      <div class="studio-brand">
+        <span class="studio-badge">BROADCAST GFX</span>
+        <h1>cl-perf Live Overlay &amp; 3D Climb Replay Studio (16:9 / OBS HTML5)</h1>
+      </div>
+      <div class="studio-top-actions">
+        <span class="status-pill" id="studioStatus">Ready</span>
+        <button id="btnCopyObsUrl" title="Copy transparent 1920x1080 OBS Browser Source URL">Copy OBS URL</button>
+        <button id="btnSnapshot" title="Download PNG snapshot of the 3D stage">Snapshot PNG</button>
+        <button id="btnRecord" class="accent" title="Record WebM clip of the 3D stage">Record Clip</button>
+      </div>
+    </header>
+
+    <div class="studio-workspace">
+      <div class="stage-wrap">
+        <div class="stage-frame" id="stageFrame">
+          <div class="stage-3d-host" id="stage3dHost"></div>
+
+          <div class="safe-guides" id="safeGuides">
+            <div class="safe-action"></div>
+            <div class="safe-title"></div>
+          </div>
+
+          <div class="gfx-layer">
+            <!-- 1. Top-Left Climb Header Bug -->
+            <section class="gfx-bug bug-header" id="bugHeader">
+              <div class="bug-header-top">
+                <div>
+                  <div class="bug-event" id="gfxEventTitle">LIÈGE–BASTOGNE–LIÈGE 2026</div>
+                  <h2 class="bug-climb-name" id="gfxClimbName">CÔTE DE LA REDOUTE</h2>
+                </div>
+                <div class="bug-kmtogo">
+                  <strong id="gfxKmToGo">1.50 km</strong>
+                  <span>TO SUMMIT</span>
+                </div>
+              </div>
+              <div class="bug-header-strip">
+                <div class="bug-metric">
+                  <span>GRADIENT</span>
+                  <strong class="grade-pill" id="gfxLiveGrade">10.2%</strong>
+                </div>
+                <div class="bug-metric">
+                  <span>AVG GRADE</span>
+                  <strong id="gfxAvgGrade">10.2%</strong>
+                </div>
+                <div class="bug-metric">
+                  <span>ELEVATION</span>
+                  <strong id="gfxLiveEle">213 m</strong>
+                </div>
+                <div class="bug-metric">
+                  <span>ELAPSED</span>
+                  <strong id="gfxElapsed">0:00</strong>
+                </div>
+              </div>
+            </section>
+
+            <!-- 2. Top-Right Wind & Terrain Shelter Bug -->
+            <section class="gfx-bug bug-wind" id="bugWind">
+              <div class="wind-compass" title="Wind flow direction">
+                <div class="wind-arrow" id="gfxWindArrow"></div>
+              </div>
+              <div class="wind-info">
+                <div class="wind-title">WIND &amp; TERRAIN COVER</div>
+                <div class="wind-main" id="gfxWindMain">3.3 m/s NNE</div>
+                <div class="wind-sub" id="gfxWindSub">+1.2 m/s head &middot; 91% DEM exp</div>
+              </div>
+            </section>
+
+            <!-- 3. Bottom-Left Lower-Third Telemetry / Comparison Deck -->
+            <section class="gfx-bug bug-lower-third" id="bugLowerThird">
+              <div class="lt-header">
+                <span id="gfxLtTitle">LIVE 60 KG ÉTALON TELEMETRY</span>
+                <span id="gfxLtMeta">BAYESIAN PHYSICS &middot; DEM SHELTER</span>
+              </div>
+              <div class="lt-rows" id="gfxLtRows"></div>
+              <div class="lt-footer">
+                <span id="gfxLtFooterLeft">60 KG REFERENCE RIDER &middot; 7.5 KG BIKE</span>
+                <span id="gfxLtFooterRight">UNCERTAINTY: 90% CI</span>
+              </div>
+            </section>
+
+            <!-- 4. Bottom-Right Corner Elevation Profile Bug -->
+            <section class="gfx-bug bug-profile" id="bugProfile">
+              <div class="bug-profile-head">
+                <span>CLIMB PROFILE</span>
+                <strong id="gfxProfileMeta">1.50 km &middot; 153 m</strong>
+              </div>
+              <svg id="gfxProfileSvg" viewBox="0 0 300 92" preserveAspectRatio="none"></svg>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <aside class="producer-deck">
+        <div class="deck-card">
+          <h2>Source &amp; Presets</h2>
+          <label class="deck-field">Preset Climb
+            <select id="presetSelect" autocomplete="off">
+              <option value="la-redoute">La Redoute 2026 (Pogacar)</option>
+              <option value="alpe-dhuez-2026">Alpe d'Huez 2026 (Pogacar)</option>
+            </select>
+          </label>
+          <div class="deck-row">
+            <button id="btnLoadActiveScenario" style="flex:1" title="Pull current route & drafting segments from Segment GUI">Sync Segment GUI</button>
+            <label class="file-btn">
+              <span>+ Add GPX</span>
+              <input id="addGpxInput" type="file" accept=".gpx,.gpx.gz,application/gpx+xml" multiple>
+            </label>
+          </div>
+          <div class="track-chip-list" id="trackChipList"></div>
+        </div>
+
+        <div class="deck-card">
+          <h2>Playback</h2>
+          <div class="deck-row">
+            <button id="btnPlayPause" class="primary" style="flex:1">Play</button>
+            <select id="speedSelect" autocomplete="off">
+              <option value="1">1x</option>
+              <option value="2">2x</option>
+              <option value="4" selected>4x</option>
+              <option value="8">8x</option>
+              <option value="16">16x</option>
+            </select>
+            <button id="btnResetCam" title="Reset 3D camera (North oblique)">Cam</button>
+          </div>
+          <div class="scrubber-row">
+            <input id="timeScrubber" type="range" min="0" max="1000" step="1" value="0">
+            <div class="deck-note" id="scrubberReadout">0:00 / 0:00</div>
+          </div>
+        </div>
+
+        <div class="deck-card">
+          <h2>Rider Camera Tracker</h2>
+          <div class="deck-row" style="justify-content:space-between">
+            <label class="deck-check" title="Smoothly follow the reference rider along the climb (Shortcut: F)">
+              <input id="chkFollowRider" type="checkbox" checked> Follow Rider
+            </label>
+            <select id="followModeSelect" autocomplete="off" title="Fixed helicopter angle or damped auto-chase">
+              <option value="fixed" selected>Helicopter (Fixed)</option>
+              <option value="chase">Auto-Chase</option>
+            </select>
+          </div>
+          <div class="deck-row">
+            <button id="btnZoomTight" style="flex:1" title="Tight attack framing">Tight</button>
+            <button id="btnZoomMed" style="flex:1" title="Balanced TV helicopter framing">Medium</button>
+            <button id="btnZoomWide" style="flex:1" title="Sweeping valley establishing framing">Wide</button>
+          </div>
+          <div class="scrubber-row">
+            <input id="followZoomSlider" type="range" min="90" max="1200" step="10" value="320" aria-label="Follow camera distance (m)">
+            <div class="deck-note" id="followZoomReadout">Distance: 320 m (limits: 90–1200 m)</div>
+          </div>
+        </div>
+
+        <div class="deck-card">
+          <h2>On-Air Layers</h2>
+          <div class="deck-grid-2">
+            <label class="deck-check"><input id="chkHeader" type="checkbox" checked> Climb Header</label>
+            <label class="deck-check"><input id="chkWind" type="checkbox" checked> Wind Bug</label>
+            <label class="deck-check"><input id="chkLowerThird" type="checkbox" checked> Lower-Third</label>
+            <label class="deck-check"><input id="chkProfile" type="checkbox" checked> Corner Profile</label>
+            <label class="deck-check"><input id="chkWind3d" type="checkbox" checked> 3D Wind Flow</label>
+            <label class="deck-check"><input id="chkSafeGuides" type="checkbox"> Safe Guides</label>
+          </div>
+        </div>
+
+        <div class="deck-card">
+          <h2>Stage &amp; Branding</h2>
+          <div class="deck-grid-2">
+            <label class="deck-field">Backdrop
+              <select id="backdropSelect" autocomplete="off">
+                <option value="3d-sat" selected>3D Satellite</option>
+                <option value="3d-osm">3D OSM</option>
+                <option value="3d-dem">3D Shaded DEM</option>
+                <option value="transparent">Transparent (OBS)</option>
+                <option value="chroma">Chroma Green</option>
+                <option value="dark">Studio Dark</option>
+              </select>
+            </label>
+            <label class="deck-field">Accent Color
+              <select id="accentSelect" autocomplete="off">
+                <option value="#facc15" selected>Tour Yellow</option>
+                <option value="#f472b6">Giro Pink</option>
+                <option value="#ef4444">Vuelta Red</option>
+                <option value="#38bdf8">Broadcast Cyan</option>
+                <option value="#4ade80">Signal Green</option>
+              </select>
+            </label>
+          </div>
+          <label class="deck-field">Event Subtitle
+            <input id="eventTitleInput" type="text" value="LIÈGE–BASTOGNE–LIÈGE 2026">
+          </label>
+          <label class="deck-field">Moto Gap (m, blank = none)
+            <input id="motoGapInput" type="number" min="0" step="1" value="8" placeholder="none">
+          </label>
+        </div>
+
+        <div class="deck-card">
+          <h2>OBS / vMix Integration</h2>
+          <div class="deck-note">
+            Click <strong>Copy OBS URL</strong> and add it as a <strong>1920&times;1080 Browser Source</strong> in OBS Studio or vMix. Append <code>&amp;autoplay=1</code> to start playback immediately on scene switch.
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="/tools/shared/gpx_3d_viewer.js"></script>
+  <script src="broadcast_gfx.js"></script>
+</body>
+</html>

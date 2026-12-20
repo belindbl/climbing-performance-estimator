@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import cached_property
 import gzip
@@ -18,6 +18,10 @@ class TrackPoint:
     time: datetime | None = None
     segment_index: int = 0
     distance_m: float = 0.0
+    cadence_rpm: float | None = None
+    heart_rate_bpm: float | None = None
+    power_w: float | None = None
+    temperature_c: float | None = None
 
 
 @dataclass(frozen=True)
@@ -113,6 +117,8 @@ class GPXRoute:
     def centroid(self) -> tuple[float, float]:
         if not self.points:
             raise ValueError("Route has no points.")
+        if fraction == 0.0:
+            return self.points[0]
 
         lat = sum(p.latitude for p in self.points) / len(self.points)
         lon = sum(p.longitude for p in self.points) / len(self.points)
@@ -124,6 +130,8 @@ class GPXRoute:
 
         if not self.points:
             raise ValueError("Route has no points.")
+        if fraction == 0.0:
+            return self.points[0]
 
         target_distance = self.distance_m * fraction
         cumulative = 0.0
@@ -237,21 +245,15 @@ def _interpolate_internal_missing_times(points: list[TrackPoint]) -> list[TrackP
                 seconds=partial_distance_m / mean_speed_m_s
             )
             point = points[missing_index]
-            updated[missing_index] = TrackPoint(
-                latitude=point.latitude,
-                longitude=point.longitude,
-                elevation_m=point.elevation_m,
-                time=estimated_time,
-                segment_index=point.segment_index,
-                distance_m=point.distance_m,
-            )
+            updated[missing_index] = replace(point, time=estimated_time)
 
     return updated
 
-def dem_anchor_samples(route: GPXRoute, every_n: int = 30,) -> dict[datetime, TrackPoint]:
+def dem_anchor_samples(route: GPXRoute, every_n: int = 30) -> dict[datetime, TrackPoint]:
+    step = max(1, int(every_n))
     return {
         point.time: point
-        for point in sample_weather_points(route, every_n=every_n)
+        for point in route.points[::step]
         if point.time is not None
     }
 
@@ -413,16 +415,7 @@ def assign_estimated_times(
         fraction = point_distance / total_distance
         estimated_time = start_time + duration * fraction
 
-        new_points.append(
-            TrackPoint(
-                latitude=point.latitude,
-                longitude=point.longitude,
-                elevation_m=point.elevation_m,
-                time=estimated_time,
-                segment_index=point.segment_index,
-                distance_m=point.distance_m,
-            )
-        )
+        new_points.append(replace(point, time=estimated_time))
 
     return GPXRoute(
         points=new_points,
@@ -451,7 +444,10 @@ def haversine_distance_m(
         * math.sin(d_lambda / 2.0) ** 2
     )
 
-    return 2.0 * earth_radius_m * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+    return 2.0 * earth_radius_m * math.atan2(
+        math.sqrt(max(0.0, a)),
+        math.sqrt(max(0.0, 1.0 - a)),
+    )
 
 
 def bearing_deg(
@@ -522,16 +518,7 @@ def _with_cumulative_distances(points: list[TrackPoint]) -> list[TrackPoint]:
         return []
 
     distance_m = 0.0
-    points_with_distance = [
-        TrackPoint(
-            latitude=points[0].latitude,
-            longitude=points[0].longitude,
-            elevation_m=points[0].elevation_m,
-            time=points[0].time,
-            segment_index=points[0].segment_index,
-            distance_m=distance_m,
-        )
-    ]
+    points_with_distance = [replace(points[0], distance_m=distance_m)]
 
     for start, end in zip(points, points[1:]):
         if start.segment_index == end.segment_index:
@@ -542,18 +529,22 @@ def _with_cumulative_distances(points: list[TrackPoint]) -> list[TrackPoint]:
                 end.longitude,
             )
 
-        points_with_distance.append(
-            TrackPoint(
-                latitude=end.latitude,
-                longitude=end.longitude,
-                elevation_m=end.elevation_m,
-                time=end.time,
-                segment_index=end.segment_index,
-                distance_m=distance_m,
-            )
-        )
+        points_with_distance.append(replace(end, distance_m=distance_m))
 
     return points_with_distance
+
+
+def _try_parse_float(value: str | None) -> float | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+    try:
+        parsed = float(stripped)
+    except ValueError:
+        return None
+    return parsed if math.isfinite(parsed) else None
 
 
 def _parse_point(elem: ET.Element, segment_index: int) -> TrackPoint:
@@ -562,15 +553,31 @@ def _parse_point(elem: ET.Element, segment_index: int) -> TrackPoint:
 
     elevation_m: float | None = None
     time: datetime | None = None
+    cadence_rpm: float | None = None
+    heart_rate_bpm: float | None = None
+    power_w: float | None = None
+    temperature_c: float | None = None
 
     for child in elem:
         name = _local_name(child.tag)
 
         if name == "ele" and child.text is not None:
-            elevation_m = float(child.text)
+            elevation_m = _try_parse_float(child.text)
 
         elif name == "time" and child.text is not None:
             time = _parse_gpx_time(child.text)
+
+        elif name == "extensions":
+            for ext in child.iter():
+                ext_name = _local_name(ext.tag).lower()
+                if ext_name == "cad" and cadence_rpm is None:
+                    cadence_rpm = _try_parse_float(ext.text)
+                elif ext_name == "hr" and heart_rate_bpm is None:
+                    heart_rate_bpm = _try_parse_float(ext.text)
+                elif ext_name in ("power", "watts") and power_w is None:
+                    power_w = _try_parse_float(ext.text)
+                elif ext_name in ("atemp", "temp") and temperature_c is None:
+                    temperature_c = _try_parse_float(ext.text)
 
     return TrackPoint(
         latitude=lat,
@@ -578,6 +585,10 @@ def _parse_point(elem: ET.Element, segment_index: int) -> TrackPoint:
         elevation_m=elevation_m,
         time=time,
         segment_index=segment_index,
+        cadence_rpm=cadence_rpm,
+        heart_rate_bpm=heart_rate_bpm,
+        power_w=power_w,
+        temperature_c=temperature_c,
     )
 
 

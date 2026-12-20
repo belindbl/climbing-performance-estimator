@@ -16,8 +16,7 @@
           <div class="subtle" id="routeSummary">Loading GPX route</div>
         </div>
         <div class="toolbar-actions">
-          <button class="primary" id="addBreakpoint">Add Breakpoint</button>
-          <button id="reset3dView">Reset View</button>
+          <button class="primary" id="addBreakpoint" title="Toggle breakpoint placement">Add Breakpoint</button>
           <label class="file-button" title="Replace loaded route(s) with one or more GPX files">
             <span>Upload GPX</span>
             <input id="gpxFile" type="file" multiple accept=".gpx,application/gpx+xml,application/xml,text/xml">
@@ -30,8 +29,11 @@
       </div>
       <div class="error" id="errorBox"></div>
       <div class="view-controls">
-        <button id="profileViewButton" class="active">2D Profile</button>
-        <button id="route3dViewButton">3D Route</button>
+        <div class="view-tabs" role="tablist" aria-label="Route views">
+          <button id="profileViewButton" role="tab" aria-selected="true" data-view="profile" class="active" title="Shortcut: 1">2D Profile</button>
+          <button id="route3dViewButton" role="tab" aria-selected="false" data-view="route3d" title="Shortcut: 2">3D Route</button>
+          <button id="telemetryViewButton" role="tab" aria-selected="false" data-view="telemetry" title="Shortcut: 3">Telemetry</button>
+        </div>
         <span class="cursor-readout" id="cursorReadout">Click Add Breakpoint, then click the route.</span>
       </div>
       <div class="route3d-controls" id="route3dControls">
@@ -67,6 +69,9 @@
           <label title="Drape basemap imagery onto 3D Terrarium DEM terrain">
             <input id="terrain3d" type="checkbox" checked> 3D Terrain
           </label>
+          <label title="Toggle subtle 3D wind streamlines (Shortcut: W)">
+            <input id="windAnim3d" type="checkbox" checked> Wind
+          </label>
           <label>Width (m)
             <input id="roadWidth3d" type="number" min="0.5" step="0.5" value="8">
           </label>
@@ -77,13 +82,33 @@
         <button id="btnNorth3d" title="Shortcut: N">North</button>
         <button id="btnTop3d" title="Shortcut: T">Top</button>
       </div>
+      <div class="telemetry-controls" id="telemetryControls">
+        <div class="route3d-control-group">
+          <label>X-Axis
+            <select id="telemetryXAxis" autocomplete="off">
+              <option value="remaining" selected>Remaining (m)</option>
+              <option value="distance">Distance (m)</option>
+              <option value="elapsed">Time (s)</option>
+            </select>
+          </label>
+        </div>
+        <div class="route3d-control-group" title="Editable attack detection thresholds">
+          <label>Surge (%)<input id="attackSurgePct" type="number" min="1" step="1" value="20"></label>
+          <label>Surge (W)<input id="attackSurgeW" type="number" min="10" step="10" value="90"></label>
+          <label>Min (s)<input id="attackMinDur" type="number" min="2" step="1" value="6"></label>
+          <label>Min Grade (%)<input id="attackMinGrade" type="number" step="0.5" value="1"></label>
+          <label>Smooth (s)<input id="attackSmoothS" type="number" min="1" step="1" value="5"></label>
+        </div>
+        <button id="attackResetThresholds" type="button">Reset</button>
+        <span class="telemetry-attack-badge" id="telemetryAttackCount">0 attacks detected</span>
+      </div>
       <div class="chart-wrap">
-        <div id="profileView" class="profile-view active">
+        <div id="profileView" class="profile-view active" role="tabpanel" data-view="profile">
           <svg id="profile" viewBox="0 0 980 440" role="img" aria-label="Elevation profile with editable segment breakpoints"></svg>
         </div>
-        <div id="route3dView" class="route3d-wrap" aria-label="3D route with editable segment breakpoints">
+        <div id="route3dView" class="route3d-wrap" role="tabpanel" data-view="route3d" aria-label="3D route with editable segment breakpoints">
           <div id="route3dCanvasHost" class="route3d-canvas-host"></div>
-          <div class="gpx3d-hint-bar">L-Drag: Pan surface &nbsp;&bull;&nbsp; Mid/R-Drag: Orbit (at cursor) &nbsp;&bull;&nbsp; Scroll: Zoom to cursor &nbsp;&bull;&nbsp; Shift+Scroll: Altitude &nbsp;&bull;&nbsp; Keys: [M] Map [N] North [T] Top</div>
+          <div class="gpx3d-hint-bar">L-Drag: Pan surface &nbsp;&bull;&nbsp; Mid/R-Drag: Orbit (at cursor) &nbsp;&bull;&nbsp; Ctrl+Scroll / +/-: Zoom &nbsp;&bull;&nbsp; Shift+Scroll: Altitude &nbsp;&bull;&nbsp; Keys: [M] Map [W] Wind [N] North [T] Top</div>
           <div class="route3d-status" id="route3dStatus">3D route loading</div>
           <div class="gpx3d-status-toast" id="route3dToast"></div>
           <div class="gpx3d-legend hidden" id="route3dLegend">
@@ -94,6 +119,15 @@
             </div>
           </div>
           <div class="gpx3d-map-attribution hidden" id="route3dAttribution" aria-live="polite"></div>
+        </div>
+        <div id="telemetryView" class="telemetry-view" role="tabpanel" data-view="telemetry" aria-label="GPX telemetry and detected attacks">
+          <div class="telemetry-channels" id="telemetryChannels"></div>
+          <div class="telemetry-chart-wrap" id="telemetryChartWrap">
+            <svg id="telemetryChart" class="telemetry-chart" viewBox="0 0 980 400" role="img" aria-label="Synchronized GPX telemetry and attack detection chart"></svg>
+            <div class="telemetry-tooltip" id="telemetryTooltip" hidden></div>
+          </div>
+          <div class="telemetry-sampling-note" id="telemetrySamplingNote"></div>
+          <div class="telemetry-attack-list" id="telemetryAttackList"></div>
         </div>
       </div>
       <div class="playback-bar" id="playbackBar">
@@ -161,28 +195,26 @@
           </table>
         </div>
       </section>
-      <details class="advanced" open>
-        <summary>Advanced</summary>
-        <div class="advanced-grid">
-          <div class="readout"><span>aSLP estimated power (approx. range)</span><strong id="aslpPower">--</strong></div>
-          <div class="readout"><span>aSLP W/kg (approx. range)</span><strong id="aslpWkg">--</strong></div>
-          <div class="readout"><span>Power range (CFD–WT moto curves)</span><strong id="draftingPowerRange">--</strong></div>
-          <div class="readout"><span>Et. 60 kg W/kg</span><strong id="standardWkg">--</strong></div>
-          <div class="readout"><span>VAM</span><strong id="vam">--</strong></div>
-          <div class="readout"><span>Altitude loss</span><strong id="altitudeLoss">--</strong></div>
-          <div class="readout"><span>Gravity</span><strong id="gravityPower">--</strong></div>
-          <div class="readout"><span>Rolling</span><strong id="rollingPower">--</strong></div>
-          <div class="readout"><span>Aero total</span><strong id="advancedAeroPower">--</strong></div>
-          <div class="readout"><span>Aero still-air</span><strong id="stillAirAeroPower">--</strong></div>
-          <div class="readout"><span>Wind delta</span><strong id="windDeltaPower">--</strong></div>
-          <div class="readout"><span>Headwind</span><strong id="headwindReadout">--</strong></div>
-          <div class="readout"><span>Air density</span><strong id="airDensity">--</strong></div>
-          <div class="readout"><span>Temp</span><strong id="tempReadout">--</strong></div>
-          <div class="readout"><span>Wind direction</span><strong id="windDirectionReadout">--</strong></div>
-          <div class="readout"><span>Wind speed</span><strong id="windSpeedReadout">--</strong></div>
-          <div class="readout"><span>Weather</span><strong id="weatherSource">--</strong></div>
-        </div>
-      </details>
+      <div class="advanced-grid">
+        <div class="readout"><span>aSLP power (range)</span><strong id="aslpPower">--</strong></div>
+        <div class="readout"><span>aSLP W/kg (range)</span><strong id="aslpWkg">--</strong></div>
+        <div class="readout"><span>Power (CFD–WT moto)</span><strong id="draftingPowerRange">--</strong></div>
+        <div class="readout"><span>Std. 60 kg W/kg</span><strong id="standardWkg">--</strong></div>
+        <div class="readout"><span>VAM</span><strong id="vam">--</strong></div>
+        <div class="readout"><span>Altitude CP penalty</span><strong id="altitudeLoss">--</strong></div>
+        <div class="readout"><span>Gravity</span><strong id="gravityPower">--</strong></div>
+        <div class="readout"><span>Rolling</span><strong id="rollingPower">--</strong></div>
+        <div class="readout"><span>Aero total</span><strong id="advancedAeroPower">--</strong></div>
+        <div class="readout"><span>Aero still-air</span><strong id="stillAirAeroPower">--</strong></div>
+        <div class="readout"><span>Wind delta</span><strong id="windDeltaPower">--</strong></div>
+        <div class="readout"><span>Headwind</span><strong id="headwindReadout">--</strong></div>
+        <div class="readout" title="Upwind DEM horizon-angle shelter factor (Winstral Sx)"><span>Terrain shelter</span><strong id="terrainWindExposure">--</strong></div>
+        <div class="readout"><span>Air density</span><strong id="airDensity">--</strong></div>
+        <div class="readout"><span>Temp</span><strong id="tempReadout">--</strong></div>
+        <div class="readout"><span>Wind direction</span><strong id="windDirectionReadout">--</strong></div>
+        <div class="readout"><span>Wind speed</span><strong id="windSpeedReadout">--</strong></div>
+        <div class="readout"><span>Weather</span><strong id="weatherSource">--</strong></div>
+      </div>
     </section>
 
     <aside class="sidebar">
@@ -207,6 +239,7 @@
         <label>Relative humidity (%)<input id="humidity" type="number" min="0" max="100" step="1" value=""></label>
         <label>Wind speed (m/s)<input id="windSpeed" type="number" min="0" step="0.1" value=""></label>
         <label>Wind direction (°)<input id="windDirection" type="number" min="0" max="360" step="1" value=""></label>
+        <label class="checkbox-field" title="Scale per-segment headwind/tailwind using upwind DEM horizon shelter (Winstral Sx)"><input id="terrainWindCover" type="checkbox" checked>Terrain wind cover (upwind DEM)</label>
         <div class="subtle">API weather fills these values when available. Otherwise enter reference conditions; estimates require temperature, pressure, humidity, and wind.</div>
       </div>
       <div class="sidebar-section">
@@ -222,5 +255,6 @@
   <script src="/tools/shared/gpx_3d_viewer.js"></script>
   <script src="segment_gui.js"></script>
   <script src="segment_compare.js"></script>
+  <script src="segment_telemetry.js"></script>
 </body>
 </html>

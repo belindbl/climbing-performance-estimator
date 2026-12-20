@@ -16,7 +16,7 @@ from climbing_performance.workflow import (
 from climbing_performance.gpx import parse_gpx
 
 
-LA_REDOUTE_GPX = Path(__file__).parents[1] / "data" / "la_redoute.gpx"
+LA_REDOUTE_GPX = Path(__file__).parents[1] / "data" / "gpx" / "la_redoute.gpx"
 
 
 def fake_weather_fetcher(
@@ -187,9 +187,7 @@ def test_motorcycle_mean_gap_fallback_covers_the_full_route():
     assert adjustment.start_distance_m == 0.0
     assert adjustment.end_distance_m == 2400.0
     assert adjustment.motorcycle_draft_distance_m == 18.0
-    assert adjustment.aero_multiplier == pytest.approx(
-        motorcycle_draft_aero_multiplier(18.0)
-    )
+    assert adjustment.aero_multiplier == pytest.approx(1.0)
 
 
 def test_motorcycle_draft_reduces_modeled_power():
