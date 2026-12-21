@@ -16,7 +16,7 @@ dependencies = [
 cl-perf = "climbing_performance.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "pyvista", "numpy"]
+dev = ["pytest", "numpy", "pillow"]
 notebooks = ["numpy", "pandas", "python-dotenv", "rasterio"]
 
 [tool.setuptools]

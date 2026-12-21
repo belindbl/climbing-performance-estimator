@@ -5,11 +5,10 @@ from datetime import datetime
 from pathlib import Path
 import bisect
 import math
-import tempfile
 from typing import Any
 
 from climbing_performance.aslp import summarise_aslp
-from climbing_performance.gpx import GPXRoute, TrackPoint, parse_gpx
+from climbing_performance.gpx import GPXRoute, TrackPoint, parse_gpx, parse_gpx_text
 from climbing_performance.metrics import (
     DEFAULT_DRIVETRAIN_EFFICIENCY,
     GRAVITY_M_S2,
@@ -97,19 +96,7 @@ def load_gpx_text(
     if not gpx_text.strip():
         raise ValueError("gpx_text is required.")
 
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        suffix=".gpx",
-        encoding="utf-8",
-        delete=False,
-    ) as temp_file:
-        temp_file.write(gpx_text)
-        temp_path = Path(temp_file.name)
-
-    try:
-        route = parse_gpx(temp_path)
-    finally:
-        temp_path.unlink(missing_ok=True)
+    route = parse_gpx_text(gpx_text)
 
     return LoadedComparisonTrack(
         route=route,

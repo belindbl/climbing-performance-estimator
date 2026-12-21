@@ -1,3 +1,13 @@
+def validate_non_negative(value: float, name: str) -> None:
+    if value < 0:
+        raise ValueError(f"{name} must be >= 0, got {value}")
+
+
+def validate_positive(value: float, name: str) -> None:
+    if value <= 0:
+        raise ValueError(f"{name} must be > 0, got {value}")
+
+
 # Empirical CP remaining fraction vs altitude, derived from Townsend et al. 2017
 # Baseline is effectively sea-level/low-altitude performance.
 _CP_REMAINING_POINTS = [
@@ -19,16 +29,6 @@ _CP_REMAINING_RANGES = [
     (3.25, 1.0 - 64.8 / 269.9, 1.0 - 39.9 / 269.9),
     (4.25, 1.0 - 90.1 / 269.9, 1.0 - 59.7 / 269.9),
 ]
-
-
-def validate_non_negative(value: float, name: str) -> None:
-    if value < 0:
-        raise ValueError(f"{name} must be >= 0, got {value}")
-
-
-def validate_positive(value: float, name: str) -> None:
-    if value <= 0:
-        raise ValueError(f"{name} must be > 0, got {value}")
 
 
 def _linear_interpolate(x: float, x0: float, y0: float, x1: float, y1: float) -> float:

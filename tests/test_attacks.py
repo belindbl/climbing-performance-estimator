@@ -148,12 +148,14 @@ def test_detect_attacks_respects_editable_thresholds() -> None:
     assert detect_attacks(series, thresholds=strict) == []
 
 
-def test_route_payload_includes_telemetry_and_extensions() -> None:
+def test_route_payload_includes_telemetry_when_opted_in_and_extensions() -> None:
     route = parse_gpx(LA_REDOUTE_GPX)
-    payload = route_payload(route)
+    default_payload = route_payload(route)
+    assert "telemetry" not in default_payload
+    assert default_payload["points"][0]["cadence_rpm"] is not None
 
+    payload = route_payload(route, include_telemetry=True)
     assert "telemetry" in payload
-    assert payload["points"][0]["cadence_rpm"] is not None
     assert payload["telemetry"]["available_channels"]
     assert len(payload["telemetry"]["attacks"]) >= 1
     assert telemetry_payload(route)["sampling"]["point_count"] == len(route.points)

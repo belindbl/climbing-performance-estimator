@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 import http.server
+import json
 from pathlib import Path
 import re
 import socket
+import socketserver
 import tempfile
+import threading
 import time
+from typing import Any
 import urllib.parse
+import webbrowser
 
 import requests
 
@@ -207,3 +213,51 @@ class NoStoreGuiHandler(http.server.SimpleHTTPRequestHandler):
         if not self.path.startswith("/api/tiles/"):
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
+
+    def read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        return json.loads(raw.decode("utf-8") or "{}")
+
+    def send_json(self, payload: dict[str, Any], *, status: int = 200) -> None:
+        encoded = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+
+def serve_local_gui(
+    handler_factory: Callable[..., http.server.BaseHTTPRequestHandler],
+    *,
+    repo_root: Path,
+    host: str,
+    preferred_port: int,
+    url_path: str,
+    open_browser: bool = True,
+    banner_lines: Sequence[Callable[[str], str]] = (),
+) -> None:
+    """Prune tile cache, bind a local ThreadingTCPServer, open browser, and serve until Ctrl+C."""
+    prune_tile_cache()
+    port = first_available_port(host, preferred_port)
+    url = f"http://{host}:{port}{url_path}"
+
+    with socketserver.ThreadingTCPServer((host, port), handler_factory) as server:
+        server.allow_reuse_address = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        print(f"Serving {repo_root}")
+        print(f"Opening {url}")
+        for line_fn in banner_lines:
+            print(line_fn(url))
+        print("Press Ctrl+C to stop the server.")
+        if open_browser:
+            webbrowser.open(url)
+
+        try:
+            thread.join()
+        except KeyboardInterrupt:
+            print("\nStopping server.")
+            server.shutdown()

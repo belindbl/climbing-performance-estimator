@@ -1,6 +1,6 @@
 # Climbing Performance Estimator
 
-A local tool for estimating cycling performance from GPX rides, comparing efforts on the same climb, and inspecting the assumptions behind each estimate. The command-line workflow is the primary entry point; browser and desktop 3D tools are available for route inspection and segmentation.
+A local tool for estimating cycling performance from GPX rides, comparing efforts on the same climb, and inspecting the assumptions behind each estimate. The command-line workflow is the primary entry point; browser 3D tools are available for route inspection and segmentation.
 
 The project was developed as a technical exploration of applied physics modelling, geospatial processing, browser-based visualisation, and analytical workflow design. Rather than functioning as a consumer training application, the repository exists primarily as a demonstration of software engineering, data processing, modelling, and interface development skills.
 
@@ -39,7 +39,6 @@ Use `uv add <package>` for runtime dependencies and `uv add --dev <package>` for
 ```powershell
 uv run python tools/open_segment_gui.py
 uv run python tools/open_gpx_3d_exp.py "data/gpx/Alpe d'Huez.gpx"
-uv run --group dev python tools/view_gpx_3d.py "data/gpx/Alpe d'Huez.gpx"
 ```
 
 ## Modeling Path and Assumptions
@@ -90,7 +89,7 @@ The browser-based GUI allows routes to be segmented interactively through breakp
 - 3D Terrarium DEM terrain meshes with draped OSM, OpenTopoMap, or Esri Satellite imagery (or standalone shaded-relief DEM)
 - camera-centered free-look, ground-plane panning, and gradient/elevation/segment coloring
 
-The shared 3D rendering layer is implemented with Three.js (`tools/shared/gpx_3d_viewer.js`) backed by a local Python HTTP and cached tile proxy (`tools/_gui_common.py`), alongside a standalone PyVista desktop viewer (`tools/view_gpx_3d.py`).
+The shared 3D rendering layer is implemented with Three.js (`tools/shared/gpx_3d_viewer.js`) backed by a local Python HTTP and cached tile proxy (`tools/_gui_common.py`).
 
 ### Environmental Context Integration
 
@@ -124,7 +123,6 @@ tools/
   _gui_common.py        shared local server and cached map/DEM tile proxy
   open_segment_gui.py   local server launcher for the unified segment & comparison GUI
   open_gpx_3d_exp.py    local server launcher for the standalone 3D GPX cropper
-  view_gpx_3d.py        standalone PyVista 3D GPX viewer and cropper
   shared/               shared Three.js 3D viewer engine and dark theme CSS
   segment_gui/          interactive 2D/3D route segmentation, multi-GPX comparison, and 1x-16x playback UI
   gpx_3d_exp/           standalone Three.js 3D GPX viewer and cropper

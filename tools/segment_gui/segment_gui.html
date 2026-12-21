@@ -16,6 +16,10 @@
           <div class="subtle" id="routeSummary">Loading GPX route</div>
         </div>
         <div class="toolbar-actions">
+          <div class="crop-banner hidden" id="cropBanner">
+            <span id="cropStatus"></span>
+            <button id="resetCropBtn" type="button" title="Restore full uploaded GPX (Esc)">Reset Full GPX</button>
+          </div>
           <button class="primary" id="addBreakpoint" title="Toggle breakpoint placement">Add Breakpoint</button>
           <label class="file-button" title="Replace loaded route(s) with one or more GPX files">
             <span>Upload GPX</span>
@@ -108,7 +112,7 @@
         </div>
         <div id="route3dView" class="route3d-wrap" role="tabpanel" data-view="route3d" aria-label="3D route with editable segment breakpoints">
           <div id="route3dCanvasHost" class="route3d-canvas-host"></div>
-          <div class="gpx3d-hint-bar">L-Drag: Pan surface &nbsp;&bull;&nbsp; Mid/R-Drag: Orbit (at cursor) &nbsp;&bull;&nbsp; Ctrl+Scroll / +/-: Zoom &nbsp;&bull;&nbsp; Shift+Scroll: Altitude &nbsp;&bull;&nbsp; Keys: [M] Map [W] Wind [N] North [T] Top</div>
+          <div class="gpx3d-hint-bar">L-Drag: Pan surface &nbsp;&bull;&nbsp; Ctrl+L-Click: Move segment start &nbsp;&bull;&nbsp; Mid/R-Drag: Orbit (at cursor) &nbsp;&bull;&nbsp; Ctrl+Scroll / +/-: Zoom &nbsp;&bull;&nbsp; Shift+Scroll: Altitude &nbsp;&bull;&nbsp; Keys: [M] Map [W] Wind [N] North [T] Top</div>
           <div class="route3d-status" id="route3dStatus">3D route loading</div>
           <div class="gpx3d-status-toast" id="route3dToast"></div>
           <div class="gpx3d-legend hidden" id="route3dLegend">
@@ -243,7 +247,7 @@
         <div class="subtle">API weather fills these values when available. Otherwise enter reference conditions; estimates require temperature, pressure, humidity, and wind.</div>
       </div>
       <div class="sidebar-section">
-        <h2>Segments</h2>
+        <h2 id="segmentsHeading">Segments</h2>
         <div class="subtle">Choose rider position (Solo or 1st–4th wheel). For Solo and 1st wheel, optionally enter a Moto gap (m) to combine a motorcycle wake ahead with the rider's position (leave blank for no moto). Wheel factors use a four-rider uphill study and are approximate outside its tested conditions.</div>
       </div>
       <div class="segment-list" id="segmentList"></div>

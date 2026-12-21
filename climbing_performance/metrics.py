@@ -1,20 +1,15 @@
 import math
 from climbing_performance.models import Rider, Bike, Climb
-from climbing_performance.aslp import summarise_aslp
+from climbing_performance.aslp import (
+    summarise_aslp,
+    validate_non_negative,
+    validate_positive,
+)
 from climbing_performance.weather import WeatherSample
 
 GRAVITY_M_S2 = 9.80665
 DEFAULT_DRIVETRAIN_EFFICIENCY = 0.975
 DEFAULT_WIND_HEIGHT_FACTOR = 0.72
-
-def validate_positive(value: float, name: str) -> None:
-    if value <= 0:
-        raise ValueError(f"{name} must be > 0, got {value}")
-
-
-def validate_non_negative(value: float, name: str) -> None:
-    if value < 0:
-        raise ValueError(f"{name} must be >= 0, got {value}")
 
 
 def compute_gradient(elevation_gain_m: float, distance_m: float) -> float:

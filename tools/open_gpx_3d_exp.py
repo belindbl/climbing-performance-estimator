@@ -10,11 +10,8 @@ from __future__ import annotations
 import argparse
 import functools
 from pathlib import Path
-import socketserver
 import sys
-import threading
 import urllib.parse
-import webbrowser
 
 TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parent
@@ -24,8 +21,7 @@ for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
 
 from _gui_common import (
     NoStoreGuiHandler,
-    first_available_port,
-    prune_tile_cache,
+    serve_local_gui,
     try_serve_tile_request,
 )
 
@@ -67,29 +63,17 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true", help="Do not automatically open a browser tab")
     args = parser.parse_args()
 
-    prune_tile_cache()
     initial_gpx = args.gpx.resolve() if args.gpx is not None else None
-    port = first_available_port(args.host, args.port)
     handler = functools.partial(Gpx3dExpHandler, repo_root=REPO_ROOT, initial_gpx=initial_gpx)
-
-    with socketserver.ThreadingTCPServer((args.host, port), handler) as server:
-        server.allow_reuse_address = True
-        query = "?gpx=/api/initial-gpx" if initial_gpx is not None else ""
-        url = f"http://{args.host}:{port}/tools/gpx_3d_exp/gpx_3d_exp.html{query}"
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-
-        print(f"Serving {REPO_ROOT}")
-        print(f"Opening {url}")
-        print("Press Ctrl+C to stop the server.")
-        if not args.no_browser:
-            webbrowser.open(url)
-
-        try:
-            thread.join()
-        except KeyboardInterrupt:
-            print("\nStopping server.")
-            server.shutdown()
+    query = "?gpx=/api/initial-gpx" if initial_gpx is not None else ""
+    serve_local_gui(
+        handler,
+        repo_root=REPO_ROOT,
+        host=args.host,
+        preferred_port=args.port,
+        url_path=f"/tools/gpx_3d_exp/gpx_3d_exp.html{query}",
+        open_browser=not args.no_browser,
+    )
 
 
 if __name__ == "__main__":

@@ -74,7 +74,53 @@
       spatialEndDistM: route.distanceM,
       spatialStartTimeS: 0,
       startMatchDeltaM: 0,
+      cropRange: null,
+      drafting: {
+        motoGapFallback: "",
+        segments: [{ start: 0, end: route.distanceM, type: "solo", draftDistanceM: null }],
+      },
     };
+  }
+
+  function updateSegmentsHeading() {
+    if (!els.segmentsHeading) return;
+    const ref = cmp.tracks[cmp.referenceIndex];
+    els.segmentsHeading.textContent =
+      cmp.tracks.length > 1 && ref ? `Segments — ${ref.name}` : "Segments";
+  }
+
+  function saveActiveTrackDrafting() {
+    const ref = cmp.tracks[cmp.referenceIndex];
+    if (!ref || !state.segments) return;
+    ref.drafting = {
+      motoGapFallback: els.motoGapFallback ? els.motoGapFallback.value.trim() : "",
+      segments: state.segments.map(seg => ({ ...seg })),
+    };
+    ref.cropRange = state.cropRange ? { ...state.cropRange } : null;
+  }
+
+  function restoreTrackState(track) {
+    loadRoute(track.hydrated);
+    if (track.cropRange) {
+      try {
+        state.route = sliceRoute(state.fullRoute, track.cropRange.startDistM, track.cropRange.endDistM);
+        state.cropRange = { ...track.cropRange };
+        track.route = state.route;
+        updateCropBanner();
+        if (state.route3d.viewport) {
+          state.route3d.viewport.setRoute(state.route.points, { resetCamera: true });
+        }
+      } catch (_) {
+        track.cropRange = null;
+      }
+    }
+    if (track.drafting && track.drafting.segments && track.drafting.segments.length) {
+      state.segments = track.drafting.segments.map(seg => ({ ...seg }));
+    }
+    if (els.motoGapFallback) {
+      els.motoGapFallback.value = track.drafting ? (track.drafting.motoGapFallback || "") : "";
+    }
+    updateSegmentsHeading();
   }
 
   const DEG_TO_M = 111319.49079327358;
@@ -385,19 +431,13 @@
     let wkg60 = null;
     let aslpWkg60 = null;
     if (elapsedS && elapsedS > 0) {
-      const bikeMass = readNumber(els.bikeMass) || 8;
-      const cda = readNumber(els.cda) || 0.30;
-      const crr = readNumber(els.crr) || 0.004;
-      const rho = trackAirDensity(track);
-      const totalMass = STANDARD_MASS_KG + bikeMass;
-      const vRoad = Math.hypot(distM, ascentM) / elapsedS;
-      const pGrav = (totalMass * G * ascentM) / elapsedS;
-      const pRoll = (crr * totalMass * G * distM) / elapsedS;
-      const pAero = 0.5 * rho * cda * Math.pow(vRoad, 3);
-      const totalW = Math.max(0, pGrav + pRoll + pAero) / DRIVETRAIN_EFFICIENCY;
-      wkg60 = totalW / STANDARD_MASS_KG;
-      const cpFrac = cpRemainingFractionAtAltitude(avgAltM);
-      aslpWkg60 = wkg60 / cpFrac;
+      const segList = track.drafting && track.drafting.segments ? track.drafting.segments : null;
+      const motoFallback = track.drafting ? track.drafting.motoGapFallback : null;
+      const evalRes = evaluateTrackSliceStandard60(track.route, segList, motoFallback, startDistM, endDistM);
+      if (evalRes) {
+        wkg60 = evalRes.wkg60;
+        aslpWkg60 = evalRes.aslpWkg60;
+      }
     }
 
     return { distM, elapsedS, ascentM, avgAltM, speedKmh, vam, wkg60, aslpWkg60 };
@@ -433,6 +473,7 @@
       nameInput.value = tr.name;
       nameInput.addEventListener("change", () => {
         tr.name = nameInput.value.trim() || tr.name;
+        if (idx === cmp.referenceIndex) updateSegmentsHeading();
         renderComparisonTable();
         updatePlaybackVisuals();
       });
@@ -707,29 +748,46 @@
   }
 
   function setReferenceIndex(idx) {
-    if (idx < 0 || idx >= cmp.tracks.length) return;
+    if (idx < 0 || idx >= cmp.tracks.length || idx === cmp.referenceIndex) return;
     stopPlayback();
+    saveActiveTrackDrafting();
     cmp.referenceIndex = idx;
-    const ref = cmp.tracks[idx];
-    loadRoute(ref.hydrated);
+    restoreTrackState(cmp.tracks[idx]);
     computeAlignments();
+    if (window.SegmentTelemetry) {
+      window.SegmentTelemetry.onRouteLoaded();
+    }
     render();
   }
 
   function removeTrack(idx) {
     if (cmp.tracks.length <= 1) return;
     stopPlayback();
+    saveActiveTrackDrafting();
+    const removingRef = idx === cmp.referenceIndex;
     cmp.tracks.splice(idx, 1);
     if (cmp.referenceIndex >= cmp.tracks.length) {
       cmp.referenceIndex = 0;
+    } else if (idx < cmp.referenceIndex) {
+      cmp.referenceIndex -= 1;
     }
-    loadRoute(cmp.tracks[cmp.referenceIndex].hydrated);
+    if (removingRef) {
+      restoreTrackState(cmp.tracks[cmp.referenceIndex]);
+      if (window.SegmentTelemetry) {
+        window.SegmentTelemetry.onRouteLoaded();
+      }
+    } else {
+      updateSegmentsHeading();
+    }
     computeAlignments();
     render();
   }
 
   async function loadFiles(files, { append = false } = {}) {
     stopPlayback();
+    if (append) {
+      saveActiveTrackDrafting();
+    }
     const hydratedList = [];
     for (const file of files) {
       const text = await file.text();
@@ -744,7 +802,12 @@
       cmp.tracks.push(buildTrackRecord(hydrated, name, cmp.tracks.length));
     });
     if (!append || !state.route) {
-      loadRoute(cmp.tracks[cmp.referenceIndex].hydrated);
+      restoreTrackState(cmp.tracks[cmp.referenceIndex]);
+      if (window.SegmentTelemetry) {
+        window.SegmentTelemetry.onRouteLoaded();
+      }
+    } else {
+      updateSegmentsHeading();
     }
     computeAlignments();
     cmp.currentTimeS = 0;
@@ -756,6 +819,7 @@
     stopPlayback();
     cmp.tracks = [buildTrackRecord(hydrated, hydrated.route?.name || "La Redoute", 0)];
     cmp.referenceIndex = 0;
+    updateSegmentsHeading();
     computeAlignments();
     cmp.currentTimeS = 0;
     cmp.currentDistanceM = 0;
@@ -850,7 +914,43 @@
   window.SegmentCompare = {
     setInitialTrack,
     loadFiles,
+    updateReferenceRoute(newRoute) {
+      const ref = cmp.tracks[cmp.referenceIndex];
+      if (!ref || !newRoute) return;
+      stopPlayback();
+      const pts = newRoute.points;
+      let firstValidMs = null;
+      const utcMs = new Float64Array(pts.length);
+      const relTimeS = new Float64Array(pts.length);
+      for (let i = 0; i < pts.length; i++) {
+        const t = pts[i].time ? pts[i].time.getTime() : NaN;
+        utcMs[i] = t;
+        if (Number.isFinite(t) && firstValidMs === null) firstValidMs = t;
+      }
+      const hasTimestamps = firstValidMs !== null && newRoute.durationS !== null && newRoute.durationS > 0;
+      for (let i = 0; i < pts.length; i++) {
+        relTimeS[i] = hasTimestamps && Number.isFinite(utcMs[i]) ? (utcMs[i] - firstValidMs) / 1000 : NaN;
+      }
+      ref.route = newRoute;
+      ref.utcMs = utcMs;
+      ref.relTimeS = relTimeS;
+      ref.firstValidMs = firstValidMs;
+      ref.lastValidMs = hasTimestamps ? firstValidMs + newRoute.durationS * 1000 : null;
+      ref.hasTimestamps = hasTimestamps;
+      ref.spatialStartDistM = 0;
+      ref.spatialEndDistM = newRoute.distanceM;
+      ref.spatialStartTimeS = 0;
+      saveActiveTrackDrafting();
+      cmp.currentTimeS = 0;
+      cmp.currentDistanceM = 0;
+      computeAlignments();
+      renderTrackList();
+      renderComparisonTable();
+      updatePlaybackVisuals();
+    },
     onAfterRender() {
+      saveActiveTrackDrafting();
+      updateSegmentsHeading();
       computeAlignments();
       renderTrackList();
       renderComparisonTable();

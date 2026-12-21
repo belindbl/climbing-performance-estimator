@@ -19,7 +19,9 @@ function supportsMotoDraft(type) {
 }
 
 const state = {
+  fullRoute: null,
   route: null,
+  cropRange: null,
   segments: [
     { start: 0, end: 0, type: "solo" },
     { start: 0, end: 0, type: "solo" }
@@ -38,7 +40,14 @@ const state = {
   demLoading: false,
   demRequestToken: 0,
   terrainWindCacheKey: null,
-  terrainWindCache: null
+  terrainWindCache: null,
+  weatherOverrides: {
+    temperature: false,
+    pressure: false,
+    humidity: false,
+    windSpeed: false,
+    windDirection: false
+  }
 };
 
 const PARAM_TOLERANCES = {
@@ -81,7 +90,11 @@ const els = {
   routeSummary: document.getElementById("routeSummary"),
   errorBox: document.getElementById("errorBox"),
   segmentList: document.getElementById("segmentList"),
+  segmentsHeading: document.getElementById("segmentsHeading"),
   addBreakpoint: document.getElementById("addBreakpoint"),
+  cropBanner: document.getElementById("cropBanner"),
+  cropStatus: document.getElementById("cropStatus"),
+  resetCropBtn: document.getElementById("resetCropBtn"),
   gpxFile: document.getElementById("gpxFile"),
   riderMass: document.getElementById("riderMass"),
   bikeMass: document.getElementById("bikeMass"),
@@ -141,14 +154,25 @@ function wireEvents() {
     els.bikeMass,
     els.cda,
     els.crr,
-    els.motoGapFallback,
-    els.temperature,
-    els.pressure,
-    els.humidity,
-    els.windSpeed,
-    els.windDirection
+    els.motoGapFallback
   ]
     .forEach(input => input.addEventListener("input", render));
+
+  [
+    ["temperature", els.temperature],
+    ["pressure", els.pressure],
+    ["humidity", els.humidity],
+    ["windSpeed", els.windSpeed],
+    ["windDirection", els.windDirection]
+  ].forEach(([key, input]) => {
+    input.addEventListener("input", () => {
+      state.weatherOverrides[key] = true;
+      if (key === "windDirection") {
+        state.terrainWindCacheKey = null;
+      }
+      render();
+    });
+  });
 
   if (els.terrainWindCover) {
     els.terrainWindCover.addEventListener("change", () => {
@@ -182,7 +206,14 @@ function wireEvents() {
     if (!state.route) return;
     state.placingBreakpoint = !state.placingBreakpoint;
     updateInteractionState();
+    if (state.viewMode === "telemetry" && window.SegmentTelemetry) {
+      window.SegmentTelemetry.onAfterRender();
+    }
   });
+
+  if (els.resetCropBtn) {
+    els.resetCropBtn.addEventListener("click", () => resetRouteCrop());
+  }
 
   els.profileViewButton.addEventListener("click", () => setViewMode("profile"));
   els.route3dViewButton.addEventListener("click", () => setViewMode("route3d"));
@@ -212,10 +243,16 @@ function wireEvents() {
     if (event.key === "1") { setViewMode("profile"); return; }
     if (event.key === "2") { setViewMode("route3d"); return; }
     if (event.key === "3") { setViewMode("telemetry"); return; }
-    if (event.key === "Escape" && state.placingBreakpoint) {
-      state.placingBreakpoint = false;
-      updateInteractionState();
-      return;
+    if (event.key === "Escape") {
+      if (state.placingBreakpoint) {
+        state.placingBreakpoint = false;
+        updateInteractionState();
+        return;
+      }
+      if (state.cropRange !== null) {
+        resetRouteCrop();
+        return;
+      }
     }
     if (state.viewMode !== "route3d" || !state.route3d.viewport) return;
     if (event.key === "+" || event.key === "=") {
@@ -251,6 +288,46 @@ function wireEvents() {
       return;
     }
     if (state.route && state.viewMode === "route3d") {
+      if (event.ctrlKey) {
+        const distance = nearestRouteDistanceFrom3D(event);
+        if (distance !== null) {
+          let targetIdx = null;
+          if (
+            state.selectedBreakpointIndex !== null
+            && state.selectedBreakpointIndex > 0
+            && state.selectedBreakpointIndex < state.segments.length
+          ) {
+            targetIdx = state.selectedBreakpointIndex;
+          } else if (state.segments.length > 1) {
+            let bestIdx = 1;
+            let bestDelta = Infinity;
+            for (let i = 1; i < state.segments.length; i += 1) {
+              const delta = Math.abs(state.segments[i].start - distance);
+              if (delta < bestDelta) {
+                bestDelta = delta;
+                bestIdx = i;
+              }
+            }
+            targetIdx = bestIdx;
+          }
+          if (targetIdx !== null) {
+            moveBreakpoint(targetIdx, distance);
+            state.draggingHandle = targetIdx;
+            state.draggingSource = "3d";
+          } else if (insertBreakpointAtDistance(distance, nearestSegmentType(distance))) {
+            state.draggingHandle = state.selectedBreakpointIndex;
+            state.draggingSource = "3d";
+          }
+          state.route3d.pointerDown = null;
+          if (state.route3d.viewport) {
+            state.route3d.viewport.domElement.style.cursor = "grabbing";
+          }
+          updateCursorReadout(distance);
+          render();
+          event.preventDefault();
+          return;
+        }
+      }
       const hitIndex = pick3dBreakpointIndex(event);
       if (hitIndex !== null) {
         state.selectedBreakpointIndex = hitIndex;
@@ -329,7 +406,9 @@ async function hydrateRoute(payload) {
 
 function loadRoute(payload) {
   dispose3dRoute();
-  state.route = routeFromHydratedPayload(payload);
+  state.fullRoute = routeFromHydratedPayload(payload);
+  state.route = state.fullRoute;
+  state.cropRange = null;
   state.segments = [{ start: 0, end: state.route.distanceM, type: "solo" }];
   state.selectedBreakpointIndex = null;
   state.placingBreakpoint = false;
@@ -337,7 +416,15 @@ function loadRoute(payload) {
   state.demLoading = false;
   state.terrainWindCacheKey = null;
   state.terrainWindCache = null;
+  state.weatherOverrides = {
+    temperature: false,
+    pressure: false,
+    humidity: false,
+    windSpeed: false,
+    windDirection: false
+  };
   updateRouteTitle();
+  updateCropBanner();
   els.errorBox.textContent = "";
   els.errorBox.style.display = "none";
   syncWeatherControls();
@@ -348,6 +435,212 @@ function loadRoute(payload) {
   if (state.route.weather.warning) {
     showError(state.route.weather.warning);
   }
+}
+
+function segmentBearingDeg(lat1, lon1, lat2, lon2) {
+  const phi1 = radians(lat1);
+  const phi2 = radians(lat2);
+  const dLambda = radians(lon2 - lon1);
+  const x = Math.sin(dLambda) * Math.cos(phi2);
+  const y = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLambda);
+  return (degrees(Math.atan2(x, y)) + 360) % 360;
+}
+
+function interpolateOpt(a, b, t) {
+  const aOk = a !== null && a !== undefined && Number.isFinite(a);
+  const bOk = b !== null && b !== undefined && Number.isFinite(b);
+  if (aOk && bOk) return a + (b - a) * t;
+  return aOk ? a : (bOk ? b : null);
+}
+
+function interpolateRoutePointAtDistance(route, targetDistM) {
+  const pts = route.points;
+  const n = pts.length;
+  if (n === 0) return null;
+  if (targetDistM <= pts[0].distance) return { ...pts[0] };
+  if (targetDistM >= pts[n - 1].distance) return { ...pts[n - 1] };
+
+  let lo = 0;
+  let hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid].distance <= targetDistM) lo = mid;
+    else hi = mid;
+  }
+  const p0 = pts[lo];
+  const p1 = pts[hi];
+  const span = p1.distance - p0.distance;
+  const t = span > 1e-6 ? clamp((targetDistM - p0.distance) / span, 0, 1) : 0;
+  const time = p0.time && p1.time
+    ? new Date(p0.time.getTime() + (p1.time.getTime() - p0.time.getTime()) * t)
+    : (p0.time || p1.time || null);
+  return {
+    lat: p0.lat + (p1.lat - p0.lat) * t,
+    lon: p0.lon + (p1.lon - p0.lon) * t,
+    ele: interpolateOpt(p0.ele, p1.ele, t),
+    time,
+    distance: targetDistM,
+    cadenceRpm: interpolateOpt(p0.cadenceRpm, p1.cadenceRpm, t),
+    heartRateBpm: interpolateOpt(p0.heartRateBpm, p1.heartRateBpm, t),
+    powerW: interpolateOpt(p0.powerW, p1.powerW, t),
+    temperatureC: interpolateOpt(p0.temperatureC, p1.temperatureC, t)
+  };
+}
+
+function sliceRoute(route, startDistM, endDistM) {
+  const s = clamp(startDistM, 0, route.distanceM);
+  const e = clamp(endDistM, 0, route.distanceM);
+  if (e - s < 50) {
+    throw new Error("Select at least 50 m to crop and analyse.");
+  }
+
+  const startPt = interpolateRoutePointAtDistance(route, s);
+  const endPt = interpolateRoutePointAtDistance(route, e);
+  const points = [{ ...startPt, distance: 0 }];
+  for (const p of route.points) {
+    if (p.distance > s + 1e-4 && p.distance < e - 1e-4) {
+      points.push({ ...p, distance: p.distance - s });
+    }
+  }
+  points.push({ ...endPt, distance: e - s });
+
+  const segments = [];
+  let ascentM = 0;
+  let descentM = 0;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i];
+    const b = points[i + 1];
+    const distanceM = b.distance - a.distance;
+    if (distanceM <= 1e-6) continue;
+    const elevationDeltaM = a.ele !== null && b.ele !== null ? b.ele - a.ele : 0;
+    const elapsedS = a.time && b.time ? (b.time.getTime() - a.time.getTime()) / 1000 : null;
+    ascentM += Math.max(0, elevationDeltaM);
+    descentM += Math.abs(Math.min(0, elevationDeltaM));
+    segments.push({
+      startDistanceM: a.distance,
+      endDistanceM: b.distance,
+      distanceM,
+      elevationDeltaM,
+      elapsedS,
+      bearingDeg: segmentBearingDeg(a.lat, a.lon, b.lat, b.lon),
+      startTime: a.time,
+      endTime: b.time,
+      startElevationM: a.ele,
+      endElevationM: b.ele,
+      midLat: 0.5 * (a.lat + b.lat),
+      midLon: 0.5 * (a.lon + b.lon)
+    });
+  }
+
+  const elevs = points.map(p => p.ele).filter(v => v !== null && Number.isFinite(v));
+  const firstTime = points.find(p => p.time)?.time || null;
+  let lastTime = null;
+  for (let i = points.length - 1; i >= 0; i -= 1) {
+    if (points[i].time) { lastTime = points[i].time; break; }
+  }
+  const durationS = firstTime && lastTime ? (lastTime.getTime() - firstTime.getTime()) / 1000 : null;
+
+  return {
+    points,
+    segments,
+    name: route.name,
+    distanceM: e - s,
+    ascentM,
+    descentM,
+    durationS,
+    avgAltitudeM: elevs.length ? elevs.reduce((acc, v) => acc + v, 0) / elevs.length : null,
+    minElevationM: elevs.length ? Math.min(...elevs) : null,
+    maxElevationM: elevs.length ? Math.max(...elevs) : null,
+    telemetry: null,
+    weather: route.weather
+  };
+}
+
+function updateCropBanner() {
+  if (!els.cropBanner || !els.cropStatus) return;
+  if (!state.cropRange || !state.fullRoute) {
+    els.cropBanner.classList.add("hidden");
+    els.cropStatus.textContent = "";
+    return;
+  }
+  const { startDistM, endDistM } = state.cropRange;
+  els.cropStatus.textContent = `Section: ${meters(startDistM)}–${meters(endDistM)} (Esc to reset)`;
+  els.cropBanner.classList.remove("hidden");
+}
+
+function cropActiveRoute(startDistM, endDistM) {
+  if (!state.fullRoute || !state.route) return;
+  const baseOffset = state.cropRange ? state.cropRange.startDistM : 0;
+  const lo = Math.min(startDistM, endDistM);
+  const hi = Math.max(startDistM, endDistM);
+  const absStart = clamp(baseOffset + lo, 0, state.fullRoute.distanceM);
+  const absEnd = clamp(baseOffset + hi, 0, state.fullRoute.distanceM);
+  if (absEnd - absStart < 50) {
+    showError("Selected section must be at least 50 m long.");
+    return;
+  }
+
+  let sliced;
+  try {
+    sliced = sliceRoute(state.fullRoute, absStart, absEnd);
+  } catch (err) {
+    showError(err.message);
+    return;
+  }
+
+  const prevSegments = state.segments;
+  const mappedSegments = [];
+  for (const seg of prevSegments) {
+    const s = Math.max(lo, seg.start) - lo;
+    const e = Math.min(hi, seg.end) - lo;
+    if (e - s >= 10) {
+      mappedSegments.push({ ...seg, start: s, end: e });
+    }
+  }
+  state.route = sliced;
+  state.cropRange = { startDistM: absStart, endDistM: absEnd };
+  state.segments = mappedSegments.length
+    ? mappedSegments
+    : [{ start: 0, end: sliced.distanceM, type: "solo" }];
+  state.selectedBreakpointIndex = null;
+  state.terrainWindCacheKey = null;
+  state.terrainWindCache = null;
+
+  clearError();
+  updateCropBanner();
+  if (state.route3d.viewport) {
+    state.route3d.viewport.setRoute(state.route.points, { resetCamera: true });
+  }
+  if (window.SegmentCompare && typeof window.SegmentCompare.updateReferenceRoute === "function") {
+    window.SegmentCompare.updateReferenceRoute(state.route);
+  }
+  if (window.SegmentTelemetry) {
+    window.SegmentTelemetry.onRouteLoaded();
+  }
+  render();
+}
+
+function resetRouteCrop() {
+  if (!state.fullRoute || !state.cropRange) return;
+  state.route = state.fullRoute;
+  state.cropRange = null;
+  state.segments = [{ start: 0, end: state.route.distanceM, type: "solo" }];
+  state.selectedBreakpointIndex = null;
+  state.terrainWindCacheKey = null;
+  state.terrainWindCache = null;
+
+  clearError();
+  updateCropBanner();
+  if (state.route3d.viewport) {
+    state.route3d.viewport.setRoute(state.route.points, { resetCamera: true });
+  }
+  if (window.SegmentCompare && typeof window.SegmentCompare.updateReferenceRoute === "function") {
+    window.SegmentCompare.updateReferenceRoute(state.route);
+  }
+  if (window.SegmentTelemetry) {
+    window.SegmentTelemetry.onRouteLoaded();
+  }
+  render();
 }
 
 async function ensureDemForTerrainWind(route) {
@@ -763,6 +1056,18 @@ function renderSegmentList() {
 
     controls.appendChild(startLabel);
     controls.appendChild(remainingLabel);
+    if (state.segments.length > 1) {
+      const keepBtn = document.createElement("button");
+      keepBtn.type = "button";
+      keepBtn.className = "btn-keep-segment";
+      keepBtn.textContent = "Keep only";
+      keepBtn.title = "Discard everything outside this segment (Esc to reset)";
+      keepBtn.addEventListener("click", event => {
+        event.stopPropagation();
+        cropActiveRoute(segment.start, segment.end);
+      });
+      controls.appendChild(keepBtn);
+    }
     row.appendChild(controls);
 
     els.segmentList.appendChild(row);
@@ -868,7 +1173,6 @@ function renderResults() {
       terrainCover: !els.terrainWindCover || Boolean(els.terrainWindCover.checked)
     });
   }
-  syncWeatherControlsFromResult(result);
   renderSegmentBreakdown(result.segmentStats);
   persistActiveScenario(result);
 }
@@ -958,11 +1262,6 @@ function activeScenarioPayload(result) {
   };
 }
 
-function syncWeatherControlsFromResult(result) {
-  els.temperature.value = result.temperatureC.toFixed(1);
-  els.windDirection.value = normalizeDegrees(result.windDirectionDeg).toFixed(0);
-}
-
 function calculatePower() {
   const route = state.route;
   const riderMass = readNumber(els.riderMass);
@@ -1017,19 +1316,21 @@ function calculatePower() {
     if (!segment.elapsedS || segment.elapsedS <= 0) continue;
     const roadSpeed = Math.hypot(segment.distanceM, segment.elevationDeltaM || 0) / segment.elapsedS;
     const sample = nearestWeatherSampleForSegment(segment);
-    const temperatureC = sample && Number.isFinite(Number(sample.temperature_c))
+    const overrides = state.weatherOverrides;
+    const temperatureC = !overrides.temperature && sample && Number.isFinite(Number(sample.temperature_c))
       ? Number(sample.temperature_c)
       : requiredReferenceNumber(els.temperature, "temperature");
-    const pressureHpa = sample && Number.isFinite(Number(sample.surface_pressure_hpa))
+    const pressureHpa = !overrides.pressure && sample && Number.isFinite(Number(sample.surface_pressure_hpa))
       ? Number(sample.surface_pressure_hpa)
       : requiredReferenceNumber(els.pressure, "surface pressure");
-    const humidityPct = sample && Number.isFinite(Number(sample.relative_humidity_pct))
+    const humidityPct = !overrides.humidity && sample && Number.isFinite(Number(sample.relative_humidity_pct))
       ? Number(sample.relative_humidity_pct)
       : requiredReferenceNumber(els.humidity, "relative humidity");
-    const windSpeedMS = sample && Number.isFinite(Number(sample.wind_speed_m_s))
+    const rawWindSpeed = els.windSpeed.value.trim() === "" ? NaN : Number(els.windSpeed.value);
+    const windSpeedMS = !overrides.windSpeed && sample && Number.isFinite(Number(sample.wind_speed_m_s))
       ? Number(sample.wind_speed_m_s)
-      : requiredReferenceNumber(els.windSpeed, "wind speed");
-    const windDirectionDeg = sample
+      : (Number.isFinite(rawWindSpeed) ? rawWindSpeed : 0);
+    const windDirectionDeg = !overrides.windDirection && sample && Number.isFinite(Number(sample.wind_direction_deg))
       ? normalizeDegrees(Number(sample.wind_direction_deg))
       : normalizeDegrees(requiredReferenceNumber(els.windDirection, "wind direction"));
     const terrainCover = getSegmentTerrainExposures(route, windDirectionDeg);
@@ -1246,7 +1547,9 @@ function nearestWeatherSampleForSegment(segment) {
 }
 
 function nearestWeatherSampleForTime(targetTime) {
-  if (!state.route || state.route.weather.status !== "available") return null;
+  if (!state.route) return null;
+  const status = state.route.weather && state.route.weather.status;
+  if (status !== "available" && status !== "static") return null;
   const samples = state.route && state.route.weather ? state.route.weather.samples : [];
   if (!samples || samples.length === 0) return null;
   if (!targetTime) return samples[0];
@@ -1297,14 +1600,16 @@ function requiredReferenceNumber(input, name) {
 
 function weatherLabel() {
   const weather = state.route && state.route.weather ? state.route.weather : null;
-  if (!weather) return "unavailable";
-  if (weather.source) return `${weather.status} / ${weather.source}`;
-  return weather.status || "unavailable";
+  const hasOverride = Object.values(state.weatherOverrides).some(Boolean);
+  const suffix = hasOverride ? " (manual override)" : "";
+  if (!weather) return `unavailable${suffix}`;
+  if (weather.source) return `${weather.status} / ${weather.source}${suffix}`;
+  return `${weather.status || "unavailable"}${suffix}`;
 }
 
-function segmentSlices(routeSegment) {
+function segmentSlicesForList(routeSegment, segmentsList) {
   const slices = [];
-  state.segments.forEach((overlay, overlayIndex) => {
+  segmentsList.forEach((overlay, overlayIndex) => {
     const start = Math.max(routeSegment.startDistanceM, overlay.start);
     const end = Math.min(routeSegment.endDistanceM, overlay.end);
     if (end > start) {
@@ -1317,6 +1622,113 @@ function segmentSlices(routeSegment) {
     }
   });
   return slices;
+}
+
+function segmentSlices(routeSegment) {
+  return segmentSlicesForList(routeSegment, state.segments);
+}
+
+function evaluateTrackSliceStandard60(route, segmentsList, motoGapFallbackRaw, startDistM, endDistM) {
+  const bikeMass = readNumber(els.bikeMass) || 8;
+  const standardRiderMass = 60;
+  const standardTotalMass = standardRiderMass + bikeMass;
+  const cda = readNumber(els.cda) || 0.30;
+  const baseCrr = readNumber(els.crr) || 0.004;
+  const parsedFallback = motoGapFallbackRaw !== null && motoGapFallbackRaw !== undefined && String(motoGapFallbackRaw).trim() !== ""
+    ? Number(motoGapFallbackRaw)
+    : null;
+  const fallbackGap = Number.isFinite(parsedFallback) && parsedFallback > 0 ? parsedFallback : null;
+
+  const activeSegments = (segmentsList && segmentsList.length)
+    ? segmentsList
+    : [{ start: 0, end: route.distanceM, type: "solo", draftDistanceM: null }];
+
+  const weatherSamples = route.weather && (route.weather.status === "available" || route.weather.status === "static")
+    ? (route.weather.samples || [])
+    : [];
+  const nearestSample = seg => {
+    if (!weatherSamples.length) return null;
+    if (!seg.startTime || !seg.endTime) return weatherSamples[0];
+    const midMs = (seg.startTime.getTime() + seg.endTime.getTime()) / 2;
+    return weatherSamples.reduce((best, s) => {
+      const bDelta = Math.abs(best.time.getTime() - midMs);
+      const sDelta = Math.abs(s.time.getTime() - midMs);
+      return sDelta < bDelta ? s : best;
+    }, weatherSamples[0]);
+  };
+
+  let propulsiveWork = 0;
+  let totalTimeS = 0;
+  let elevSum = 0;
+  let elevTime = 0;
+  const overrides = state.weatherOverrides;
+
+  for (let i = 0; i < route.segments.length; i += 1) {
+    const seg = route.segments[i];
+    if (!seg.elapsedS || seg.elapsedS <= 0 || seg.distanceM <= 0) continue;
+    const clipStart = Math.max(seg.startDistanceM, startDistM);
+    const clipEnd = Math.min(seg.endDistanceM, endDistM);
+    if (clipEnd <= clipStart) continue;
+
+    const roadSpeed = Math.hypot(seg.distanceM, seg.elevationDeltaM || 0) / seg.elapsedS;
+    const sample = nearestSample(seg);
+
+    const tempVal = !overrides.temperature && sample && Number.isFinite(Number(sample.temperature_c))
+      ? Number(sample.temperature_c)
+      : Number(els.temperature.value);
+    const pressVal = !overrides.pressure && sample && Number.isFinite(Number(sample.surface_pressure_hpa))
+      ? Number(sample.surface_pressure_hpa)
+      : Number(els.pressure.value);
+    const humVal = !overrides.humidity && sample && Number.isFinite(Number(sample.relative_humidity_pct))
+      ? Number(sample.relative_humidity_pct)
+      : Number(els.humidity.value);
+    const rho = Number.isFinite(pressVal) && pressVal > 0 && Number.isFinite(tempVal) && Number.isFinite(humVal)
+      ? moistAirDensity(pressVal, tempVal, clamp(humVal, 0, 100))
+      : 1.225;
+
+    const rawWindSpeed = els.windSpeed.value.trim() === "" ? NaN : Number(els.windSpeed.value);
+    const windSpeedMS = !overrides.windSpeed && sample && Number.isFinite(Number(sample.wind_speed_m_s))
+      ? Number(sample.wind_speed_m_s)
+      : (Number.isFinite(rawWindSpeed) ? rawWindSpeed : 0);
+    const rawWindDir = els.windDirection.value.trim() === "" ? NaN : Number(els.windDirection.value);
+    const windDirectionDeg = !overrides.windDirection && sample && Number.isFinite(Number(sample.wind_direction_deg))
+      ? normalizeDegrees(Number(sample.wind_direction_deg))
+      : (Number.isFinite(rawWindDir) ? normalizeDegrees(rawWindDir) : 0);
+
+    const headwindMS = windSpeedMS > 0
+      ? windToComponents(windSpeedMS, windDirectionDeg, seg.bearingDeg).headwind * WIND_HEIGHT_FACTOR
+      : 0;
+    const airSpeed = roadSpeed + headwindMS;
+
+    const clippedSeg = {
+      ...seg,
+      startDistanceM: clipStart,
+      endDistanceM: clipEnd
+    };
+    const slices = segmentSlicesForList(clippedSeg, activeSegments);
+    for (const slice of slices) {
+      const frac = slice.distanceM / seg.distanceM;
+      const timeS = seg.elapsedS * frac;
+      const elevDelta = (seg.elevationDeltaM || 0) * frac;
+      const gravitySlice = standardTotalMass * G * elevDelta;
+      const rollingSlice = baseCrr * standardTotalMass * G * slice.distanceM;
+      const aeroMult = aeroMultiplierForType(slice.type, slice.draftDistanceM, fallbackGap);
+      const aeroSlice = 0.5 * rho * cda * aeroMult * airSpeed * Math.abs(airSpeed) * roadSpeed * timeS;
+      propulsiveWork += Math.max(0, gravitySlice + rollingSlice + aeroSlice);
+      totalTimeS += timeS;
+      if (Number.isFinite(seg.startElevationM) && Number.isFinite(seg.endElevationM)) {
+        elevSum += 0.5 * (seg.startElevationM + seg.endElevationM) * timeS;
+        elevTime += timeS;
+      }
+    }
+  }
+
+  if (totalTimeS <= 0) return null;
+  const totalPowerW = (propulsiveWork / totalTimeS) / DRIVETRAIN_EFFICIENCY;
+  const wkg60 = totalPowerW / standardRiderMass;
+  const avgAltM = elevTime > 0 ? elevSum / elevTime : (route.avgAltitudeM || 0);
+  const aslpWkg60 = wkg60 / cpRemainingFractionAtAltitude(avgAltM);
+  return { wkg60, aslpWkg60 };
 }
 
 function renderSegmentBreakdown(segmentStats) {
@@ -1519,13 +1931,26 @@ window.SegmentApp = {
   }),
   insertBreakpointAt(distanceM) {
     if (!state.route || !Number.isFinite(distanceM)) return;
-    insertBreakpoint(distanceM);
+    insertBreakpointAtDistance(distanceM, nearestSegmentType(distanceM));
+    state.placingBreakpoint = false;
     render();
+  },
+  handleTelemetryClick(distanceM) {
+    if (!state.route || !Number.isFinite(distanceM)) return false;
+    if (!state.placingBreakpoint) return false;
+    selectOrInsertBreakpoint(distanceM);
+    return true;
   },
   seekToDistance(distanceM) {
     if (window.SegmentCompare && typeof window.SegmentCompare.seekToDistance === "function") {
       window.SegmentCompare.seekToDistance(distanceM);
     }
+  },
+  cropRoute(startDistM, endDistM) {
+    cropActiveRoute(startDistM, endDistM);
+  },
+  resetCrop() {
+    resetRouteCrop();
   }
 };
 
@@ -1605,7 +2030,7 @@ function init3dRoute() {
       state.terrainWindCacheKey = null;
       render();
     },
-    shouldSuppressPan: event => pick3dBreakpointIndex(event) !== null,
+    shouldSuppressPan: event => Boolean(event.ctrlKey) || pick3dBreakpointIndex(event) !== null,
     options: read3dOptions()
   });
 
@@ -1728,9 +2153,10 @@ function fittedMotorcycleCurve(distanceM, [amplitude, offsetM, exponent]) {
   return 1 - amplitude / Math.pow(distanceM + offsetM, exponent);
 }
 
-function resolvedMotorcycleGap(type, intervalDistanceM) {
+function resolvedMotorcycleGap(type, intervalDistanceM, fallbackOverride) {
   if (!supportsMotoDraft(type)) return null;
   if (Number.isFinite(intervalDistanceM) && intervalDistanceM > 0) return intervalDistanceM;
+  if (fallbackOverride !== undefined) return fallbackOverride;
   return optionalPositiveNumber(els.motoGapFallback);
 }
 
@@ -1753,9 +2179,9 @@ function aeroMultiplierBoundsForType(type, draftDistanceM) {
   return [base, base];
 }
 
-function aeroMultiplierForType(type, draftDistanceM) {
+function aeroMultiplierForType(type, draftDistanceM, fallbackOverride) {
   const base = (protectionTypes[type] || protectionTypes.solo).aeroMultiplier;
-  const gap = resolvedMotorcycleGap(type, draftDistanceM);
+  const gap = resolvedMotorcycleGap(type, draftDistanceM, fallbackOverride);
   if (gap !== null) return base * motorcycleDraftAeroMultiplier(gap);
   return base;
 }

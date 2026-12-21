@@ -539,7 +539,7 @@
         d: dParts.join(" "),
         fill: "none",
         stroke: ch.color,
-        "stroke-width": chIdx < 2 ? 2.1 : 1.5,
+        "stroke-width": chIdx < 2 ? 1.35 : 1.05,
         "stroke-linejoin": "round",
         opacity: chIdx < 2 ? 0.96 : 0.78
       }));
@@ -579,6 +579,33 @@
       }
     });
 
+    // Segment breakpoint markers from SegmentApp
+    const appState = window.SegmentApp && window.SegmentApp.getState ? window.SegmentApp.getState() : null;
+    if (appState && Array.isArray(appState.segments) && appState.segments.length > 1) {
+      for (let bi = 1; bi < appState.segments.length; bi++) {
+        const bpDist = appState.segments[bi].start;
+        const bpIdx = nearestIndexByDistance(series.data.distance_m, bpDist);
+        const bx = mapX(xs[bpIdx]);
+        const isSel = appState.selectedBreakpointIndex === bi;
+        svg.appendChild(svgEl("line", {
+          x1: bx, y1: padT, x2: bx, y2: padT + plotH,
+          stroke: isSel ? "#5f96ff" : "#cbd5e1",
+          "stroke-width": isSel ? 1.8 : 1.2,
+          "stroke-dasharray": "5 3",
+          opacity: isSel ? 0.95 : 0.72
+        }));
+        const bpLabel = svgEl("text", {
+          x: Math.min(W - padR - 4, Math.max(padL + 4, bx + 4)),
+          y: padT + plotH - 6,
+          fill: isSel ? "#9bc4ff" : "#cbd5e1",
+          "font-size": 10,
+          "font-weight": 600
+        });
+        bpLabel.textContent = `Seg ${bi + 1}`;
+        svg.appendChild(bpLabel);
+      }
+    }
+
     // Playback playhead marker
     if (tState.playheadDistanceM !== null && Number.isFinite(tState.playheadDistanceM)) {
       const pIdx = nearestIndexByDistance(series.data.distance_m, tState.playheadDistanceM);
@@ -600,7 +627,7 @@
     for (const ch of activeDefs) {
       if (!channelRanges.has(ch.key)) continue;
       const dot = svgEl("circle", {
-        r: 3.5,
+        r: 2.8,
         fill: ch.color,
         stroke: "#0f1419",
         "stroke-width": 1.2,
@@ -610,17 +637,90 @@
       hoverDots.set(ch.key, dot);
     }
 
+    // Horizontal drag-to-zoom brush overlay (Strava-style)
+    const brushRect = svgEl("rect", {
+      x: padL, y: padT, width: 0, height: plotH,
+      fill: "rgba(88, 166, 255, 0.22)",
+      stroke: "#58a6ff",
+      "stroke-width": 1.2,
+      visibility: "hidden"
+    });
+    const brushStartLine = svgEl("line", {
+      x1: padL, y1: padT, x2: padL, y2: padT + plotH,
+      stroke: "#58a6ff", "stroke-width": 1.6, visibility: "hidden"
+    });
+    const brushEndLine = svgEl("line", {
+      x1: padL, y1: padT, x2: padL, y2: padT + plotH,
+      stroke: "#58a6ff", "stroke-width": 1.6, visibility: "hidden"
+    });
+    svg.appendChild(brushRect);
+    svg.appendChild(brushStartLine);
+    svg.appendChild(brushEndLine);
+
+    const isPlacingBp = Boolean(appState && appState.placingBreakpoint);
     const hitRect = svgEl("rect", {
       x: padL, y: padT, width: plotW, height: plotH,
-      fill: "transparent", style: "cursor: crosshair;"
+      fill: "transparent", style: `cursor: ${isPlacingBp ? "copy" : "crosshair"};`
     });
-    hitRect.addEventListener("pointermove", event => {
+
+    let dragActive = false;
+    let dragStartIdx = null;
+    let dragStartClientX = 0;
+    let dragMoved = false;
+
+    const clientXToIndex = clientX => {
       const rect = svg.getBoundingClientRect();
-      const svgX = ((event.clientX - rect.left) / rect.width) * W;
+      const svgX = ((clientX - rect.left) / rect.width) * W;
       const frac = Math.max(0, Math.min(1, (svgX - padL) / plotW));
       const targetX = xStart + frac * xSpan;
-      const idx = nearestIndexByValue(xs, targetX);
+      return nearestIndexByValue(xs, targetX);
+    };
+
+    const hideBrush = () => {
+      brushRect.setAttribute("visibility", "hidden");
+      brushStartLine.setAttribute("visibility", "hidden");
+      brushEndLine.setAttribute("visibility", "hidden");
+    };
+
+    hitRect.addEventListener("pointerdown", event => {
+      if (event.button !== 0) return;
+      dragActive = true;
+      dragStartIdx = clientXToIndex(event.clientX);
+      dragStartClientX = event.clientX;
+      dragMoved = false;
+      try { hitRect.setPointerCapture(event.pointerId); } catch (_) {}
+      event.preventDefault();
+    });
+
+    hitRect.addEventListener("pointermove", event => {
+      const idx = clientXToIndex(event.clientX);
       tState.hoverIndex = idx;
+
+      if (dragActive) {
+        if (!dragMoved && Math.abs(event.clientX - dragStartClientX) >= 6) {
+          dragMoved = true;
+        }
+        if (dragMoved) {
+          crosshair.setAttribute("visibility", "hidden");
+          for (const dot of hoverDots.values()) dot.setAttribute("visibility", "hidden");
+          const x0 = mapX(xs[dragStartIdx]);
+          const x1 = mapX(xs[idx]);
+          const left = Math.min(x0, x1);
+          const width = Math.max(2, Math.abs(x1 - x0));
+          brushRect.setAttribute("x", left);
+          brushRect.setAttribute("width", width);
+          brushRect.setAttribute("visibility", "visible");
+          brushStartLine.setAttribute("x1", x0);
+          brushStartLine.setAttribute("x2", x0);
+          brushStartLine.setAttribute("visibility", "visible");
+          brushEndLine.setAttribute("x1", x1);
+          brushEndLine.setAttribute("x2", x1);
+          brushEndLine.setAttribute("visibility", "visible");
+          updateBrushTooltip(dragStartIdx, idx, event);
+          return;
+        }
+      }
+
       const cx = mapX(xs[idx]);
       crosshair.setAttribute("x1", cx);
       crosshair.setAttribute("x2", cx);
@@ -642,18 +742,50 @@
 
       updateHoverTooltip(idx, activeDefs, event);
     });
+
+    hitRect.addEventListener("pointerup", event => {
+      if (!dragActive) return;
+      const endIdx = clientXToIndex(event.clientX);
+      const wasMoved = dragMoved;
+      const startIdx = dragStartIdx;
+      dragActive = false;
+      dragMoved = false;
+      dragStartIdx = null;
+      hideBrush();
+      try { hitRect.releasePointerCapture(event.pointerId); } catch (_) {}
+
+      if (wasMoved && startIdx !== null) {
+        if (dom.tooltip) dom.tooltip.hidden = true;
+        const d0 = series.data.distance_m[startIdx];
+        const d1 = series.data.distance_m[endIdx];
+        if (window.SegmentApp && typeof window.SegmentApp.cropRoute === "function") {
+          window.SegmentApp.cropRoute(Math.min(d0, d1), Math.max(d0, d1));
+        }
+      } else {
+        const dist = series.data.distance_m[endIdx];
+        const handled = window.SegmentApp && typeof window.SegmentApp.handleTelemetryClick === "function"
+          ? window.SegmentApp.handleTelemetryClick(dist)
+          : false;
+        if (!handled && window.SegmentApp && typeof window.SegmentApp.seekToDistance === "function") {
+          window.SegmentApp.seekToDistance(dist);
+        }
+      }
+    });
+
+    hitRect.addEventListener("pointercancel", () => {
+      dragActive = false;
+      dragMoved = false;
+      dragStartIdx = null;
+      hideBrush();
+      if (dom.tooltip) dom.tooltip.hidden = true;
+    });
+
     hitRect.addEventListener("pointerleave", () => {
+      if (dragActive) return;
       tState.hoverIndex = null;
       crosshair.setAttribute("visibility", "hidden");
       for (const dot of hoverDots.values()) dot.setAttribute("visibility", "hidden");
       if (dom.tooltip) dom.tooltip.hidden = true;
-    });
-    hitRect.addEventListener("click", () => {
-      if (tState.hoverIndex === null) return;
-      const dist = series.data.distance_m[tState.hoverIndex];
-      if (window.SegmentApp && typeof window.SegmentApp.seekToDistance === "function") {
-        window.SegmentApp.seekToDistance(dist);
-      }
     });
     svg.appendChild(hitRect);
   }
@@ -674,6 +806,48 @@
       if (d < bestD) { bestD = d; best = i; }
     }
     return best;
+  }
+
+  function updateBrushTooltip(idxA, idxB, event) {
+    const tip = dom.tooltip;
+    const wrap = dom.chartWrap;
+    if (!tip || !wrap || !tState.series) return;
+    const d = tState.series.data;
+    const i0 = Math.min(idxA, idxB);
+    const i1 = Math.max(idxA, idxB);
+    const distSpan = Math.max(0, d.distance_m[i1] - d.distance_m[i0]);
+    const distLabel = distSpan >= 1000 ? `${(distSpan / 1000).toFixed(2)} km` : `${Math.round(distSpan)} m`;
+    const parts = [distLabel];
+    if (tState.series.hasTimes) {
+      const dt = Math.max(0, d.elapsed_s[i1] - d.elapsed_s[i0]);
+      parts.push(`${Math.floor(dt / 60)}:${String(Math.round(dt % 60)).padStart(2, "0")}`);
+    }
+    const e0 = d.elevation_m[i0];
+    const e1 = d.elevation_m[i1];
+    if (e0 !== null && e1 !== null && distSpan > 0) {
+      const de = e1 - e0;
+      const grade = (de / distSpan) * 100;
+      parts.push(`${de >= 0 ? "+" : ""}${Math.round(de)} m (${grade.toFixed(1)}%)`);
+    }
+    const hint = distSpan >= 50 ? "Release to zoom & analyse (Esc to revert)" : "Drag at least 50 m";
+    tip.innerHTML =
+      `<div class="telemetry-tooltip-head">Zoom Section</div>` +
+      `<div class="telemetry-tooltip-row"><span class="telemetry-tooltip-val">${parts.join(" &middot; ")}</span></div>` +
+      `<div class="telemetry-tooltip-row"><span class="telemetry-tooltip-label">${hint}</span></div>`;
+    tip.hidden = false;
+
+    const wrapRect = wrap.getBoundingClientRect();
+    const tipW = tip.offsetWidth || 190;
+    const tipH = tip.offsetHeight || 60;
+    const cursorX = event.clientX - wrapRect.left;
+    const cursorY = event.clientY - wrapRect.top;
+    let left = cursorX + 14;
+    if (left + tipW > wrapRect.width - 8) {
+      left = Math.max(8, cursorX - tipW - 14);
+    }
+    const top = Math.max(8, Math.min(wrapRect.height - tipH - 8, cursorY - 14));
+    tip.style.left = `${left}px`;
+    tip.style.top = `${top}px`;
   }
 
   function updateHoverTooltip(idx, activeDefs, event) {
@@ -733,7 +907,7 @@
         dom.samplingNote.textContent = `Sparse GPS sampling (median Δt ${s.medianDtS?.toFixed(1) ?? "?"} s, max gap ${s.maxGapS?.toFixed(1) ?? "?"} s): kinetic power and attack estimates have higher noise.`;
         dom.samplingNote.classList.add("warning");
       } else {
-        dom.samplingNote.textContent = `Sampling: ${s.pointCount} pts (median Δt ${s.medianDtS?.toFixed(1) ?? "?"} s). Power figures are modeled unless GPX Power is present.`;
+        dom.samplingNote.textContent = `Sampling: ${s.pointCount} pts (median Δt ${s.medianDtS?.toFixed(1) ?? "?"} s). Drag horizontally on chart to zoom & analyse a section (Esc to revert).`;
         dom.samplingNote.classList.remove("warning");
       }
     }

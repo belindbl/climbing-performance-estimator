@@ -171,6 +171,25 @@ class GPXRoute:
         )
 
 
+def _route_from_xml_root(root: ET.Element) -> GPXRoute:
+    points = _with_cumulative_distances(_extract_track_points(root))
+
+    if len(points) < 2:
+        raise ValueError("GPX file must contain at least two track points.")
+
+    points = _interpolate_internal_missing_times(points)
+    segments = build_route_segments(points)
+
+    return GPXRoute(points=points, segments=segments, name=_extract_route_name(root))
+
+
+def parse_gpx_text(gpx_text: str) -> GPXRoute:
+    if not gpx_text or not gpx_text.strip():
+        raise ValueError("GPX text is empty.")
+    root = ET.fromstring(gpx_text)
+    return _route_from_xml_root(root)
+
+
 def parse_gpx(path: str | Path) -> GPXRoute:
     path = Path(path)
     with path.open("rb") as raw:
@@ -181,15 +200,7 @@ def parse_gpx(path: str | Path) -> GPXRoute:
     else:
         root = ET.parse(path).getroot()
 
-    points = _with_cumulative_distances(_extract_track_points(root))
-
-    if len(points) < 2:
-        raise ValueError("GPX file must contain at least two track points.")
-
-    points = _interpolate_internal_missing_times(points)
-    segments = build_route_segments(points)
-
-    return GPXRoute(points=points, segments=segments, name=_extract_route_name(root))
+    return _route_from_xml_root(root)
 
 
 def _interpolate_internal_missing_times(points: list[TrackPoint]) -> list[TrackPoint]:

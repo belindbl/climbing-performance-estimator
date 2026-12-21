@@ -5,11 +5,10 @@ from dataclasses import asdict
 from datetime import datetime
 import json
 from pathlib import Path
-import tempfile
 from typing import Any
 
 from climbing_performance.attacks import telemetry_payload
-from climbing_performance.gpx import GPXRoute, parse_gpx
+from climbing_performance.gpx import GPXRoute, parse_gpx, parse_gpx_text
 from climbing_performance.weather import (
     WeatherAPIError,
     WeatherSample,
@@ -28,6 +27,7 @@ def hydrate_route_payload(
     fetcher: WeatherFetcher = fetch_hourly_weather,
 ) -> dict[str, Any]:
     route_id = payload.get("route_id")
+    include_telemetry = bool(payload.get("include_telemetry", False))
 
     if route_id == "la-redoute" and not payload.get("gpx_text"):
         gpx_path = repo_root / "data" / "gpx" / "la_redoute.gpx"
@@ -36,31 +36,21 @@ def hydrate_route_payload(
             route,
             weather_payload=static_la_redoute_weather(repo_root),
             fallback_name="La Redoute",
+            include_telemetry=include_telemetry,
         )
 
     gpx_text = str(payload.get("gpx_text") or "")
     if not gpx_text.strip():
         raise ValueError("gpx_text is required unless route_id is 'la-redoute'.")
 
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        suffix=".gpx",
-        encoding="utf-8",
-        delete=False,
-    ) as temp_file:
-        temp_file.write(gpx_text)
-        temp_path = Path(temp_file.name)
-
-    try:
-        route = parse_gpx(temp_path)
-    finally:
-        temp_path.unlink(missing_ok=True)
+    route = parse_gpx_text(gpx_text)
 
     weather_payload = weather_for_uploaded_route(route, repo_root, fetcher=fetcher)
     return hydrated_payload(
         route,
         weather_payload=weather_payload,
         fallback_name=payload.get("file_name"),
+        include_telemetry=include_telemetry,
     )
 
 
@@ -133,14 +123,24 @@ def hydrated_payload(
     *,
     weather_payload: dict[str, Any],
     fallback_name: str | None = None,
+    include_telemetry: bool = False,
 ) -> dict[str, Any]:
     return {
-        "route": route_payload(route, fallback_name=fallback_name),
+        "route": route_payload(
+            route,
+            fallback_name=fallback_name,
+            include_telemetry=include_telemetry,
+        ),
         "weather": weather_payload,
     }
 
 
-def route_payload(route: GPXRoute, *, fallback_name: str | None = None) -> dict[str, Any]:
+def route_payload(
+    route: GPXRoute,
+    *,
+    fallback_name: str | None = None,
+    include_telemetry: bool = False,
+) -> dict[str, Any]:
     cumulative = 0.0
     segments = []
     for segment in route.segments:
@@ -175,7 +175,7 @@ def route_payload(route: GPXRoute, *, fallback_name: str | None = None) -> dict[
     elevations = [point.elevation_m for point in route.points if point.elevation_m is not None]
     avg_altitude = sum(elevations) / len(elevations) if elevations else None
 
-    return {
+    payload: dict[str, Any] = {
         "name": clean_route_name(fallback_name) or route.name or "GPX Route",
         "points": [
             {
@@ -192,7 +192,6 @@ def route_payload(route: GPXRoute, *, fallback_name: str | None = None) -> dict[
             for point in route.points
         ],
         "segments": segments,
-        "telemetry": telemetry_payload(route),
         "distance_m": route.distance_m,
         "ascent_m": route.ascent_m,
         "descent_m": route.descent_m,
@@ -207,6 +206,9 @@ def route_payload(route: GPXRoute, *, fallback_name: str | None = None) -> dict[
         "start_time": route.start_time.isoformat() if route.start_time else None,
         "end_time": route.end_time.isoformat() if route.end_time else None,
     }
+    if include_telemetry:
+        payload["telemetry"] = telemetry_payload(route)
+    return payload
 
 
 def clean_route_name(value: str | None) -> str | None:
